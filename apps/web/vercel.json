@@ -3,10 +3,5 @@
   "outputDirectory": "dist",
   "devCommand": "npm run dev",
   "installCommand": "npm install",
-  "framework": "vite",
-  "env": {
-    "VITE_API_URL": {
-      "description": "API base URL for SmartPlay backend"
-    }
-  }
+  "framework": "vite"
 }
