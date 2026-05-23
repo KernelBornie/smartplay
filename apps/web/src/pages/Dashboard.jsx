@@ -116,7 +116,7 @@ export default function Dashboard() {
                   {/* Analytics Section */}
                   <div style={{ marginBottom: '60px' }}>
                     <h1 style={{ fontSize: '48px', fontWeight: 'bold', marginBottom: '16px', color: '#fff' }}>ANALYTICS</h1>
-                    <h2 style={{ fontSize: '32px', fontWeight: 'bold', marginBottom: '24px', color: '#fff' }}>Measure your music's impact</h2>
+                    <h2 style={{ fontSize: '32px', fontWeight: 'bold', marginBottom: '24px', color: '#fff' }}>Measure your music&apos;s impact</h2>
                     <p style={{ fontSize: '16px', lineHeight: '1.6', color: '#b3b3b3', marginBottom: '40px', maxWidth: '700px' }}>
                       Dig into the audience, music, and playlist data that helps you reach your goals. Instead of getting lost in vanity metrics, SmartPlay helps you understand how your marketing efforts help develop real fans for the long-term.
                     </p>
