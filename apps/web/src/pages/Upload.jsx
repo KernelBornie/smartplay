@@ -26,11 +26,21 @@ export default function Upload() {
       formData.append('title', title);
       formData.append('genre', genre || 'other');
       formData.append('album', album || '');
-      await api.post('/api/music/songs/upload', formData);
+      
+      console.log('Uploading:', { title, genre, album, fileName: file.name, fileSize: file.size });
+      
+      const response = await api.post('/api/music/songs/upload', formData);
+      console.log('Upload response:', response.data);
+      
       setSuccess('Song uploaded! Pending admin approval.');
       setTimeout(() => navigate('/library'), 2000);
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Upload failed.');
+      console.error('Upload error:', err);
+      console.error('Error response:', err.response?.data);
+      const errorMessage = err.response?.data?.error?.message || 
+                          err.message || 
+                          'Upload failed. Please try again.';
+      setError(errorMessage);
     } finally {
       setUploading(false);
     }
