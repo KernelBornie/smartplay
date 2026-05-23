@@ -76,7 +76,7 @@ export default function Home({ onPlay }) {
           }}>
           <div>
             <h1 style={{ fontSize: '36px', marginBottom: '8px' }}>
-              👋 Good Evening, {user?.username || 'Guest'}
+              👋 {getGreeting()}, {user?.username || 'Guest'}
             </h1>
             <p style={{ color: '#888', fontSize: '16px' }}>
               {user ? 'Continue your musical journey' : 'Discover your sound'}
@@ -209,6 +209,13 @@ export default function Home({ onPlay }) {
                   Upload your first song →
                 </Link>
               )}
+            </div>
+          )}
+        </motion.div>
+      </div>
+    </div>
+  );
+}             )}
             </div>
           )}
         </motion.div>
