@@ -20,6 +20,26 @@ function adminAuth(req, res, next) {
   }
 }
 
+// Temporary endpoint to promote first user to admin (REMOVE IN PRODUCTION)
+router.post('/promote-me', async (req, res, next) => {
+  try {
+    const token = req.headers.authorization?.replace('Bearer ', '');
+    if (!token) throw AppError.unauthorized('Login required');
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
+    
+    const user = await User.findById(decoded.id);
+    if (!user) throw AppError.notFound('User not found');
+    
+    user.role = 'admin';
+    await user.save();
+    
+    logger.info(`User ${user.email} promoted to admin`);
+    res.json({ success: true, message: 'You are now an admin', data: user });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Role‑based dashboard (used by main app and admin panel)
 router.get('/dashboard', async (req, res, next) => {
   try {
