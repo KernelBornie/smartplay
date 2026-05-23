@@ -88,6 +88,71 @@ const Plan = require('../../../database/models/Plan');
 
 app.use('/auth', authLimiter, require('./routes/auth'));
 
+// ═══════════════ UPLOAD – direct implementation ═══════════════
+const multer = require('multer');
+const path = require('path');
+const Song = require('../../../database/models/Song');
+const User = require('../../../database/models/User');
+
+const uploadStorage = multer.diskStorage({
+  destination: path.resolve(__dirname, '../../../uploads'),
+  filename: (req, file, cb) => {
+    cb(null, `${Date.now()}-${file.originalname}`);
+  }
+});
+const uploadMiddleware = multer({ 
+  storage: uploadStorage,
+  limits: { fileSize: 50 * 1024 * 1024 }
+});
+
+app.post('/api/music/songs/upload', authLimiter, uploadMiddleware.fields([
+  { name: 'file', maxCount: 1 },
+  { name: 'cover', maxCount: 1 }
+]), async (req, res, next) => {
+  try {
+    const token = req.headers.authorization?.replace('Bearer ', '');
+    if (!token) return res.status(401).json({ success: false, error: { message: 'Please login to upload' } });
+    
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
+    const { title, genre, album } = req.body;
+    
+    if (!title) return res.status(400).json({ success: false, error: { message: 'Title is required' } });
+    if (!req.files || !req.files['file'] || !req.files['file'][0]) {
+      return res.status(400).json({ success: false, error: { message: 'Audio file is required' } });
+    }
+
+    const dbUser = await User.findById(decoded.id).select('username');
+    const artistName = dbUser ? dbUser.username : 'Unknown Artist';
+
+    const audioFile = req.files['file'][0];
+    const coverFile = req.files['cover'] ? req.files['cover'][0] : null;
+    const coverImage = coverFile ? `/uploads/${coverFile.filename}` : '';
+
+    const song = await Song.create({
+      title,
+      artist: decoded.id,
+      artistName,
+      genre: genre || 'other',
+      album: album || '',
+      fileUrl: `/uploads/${audioFile.filename}`,
+      coverImage,
+      status: 'pending',
+      duration: 0
+    });
+
+    logger.info('Song uploaded', { songId: song._id, userId: decoded.id });
+
+    res.status(201).json({
+      success: true,
+      message: 'Song uploaded and pending approval',
+      data: song
+    });
+  } catch (err) {
+    logger.error('Upload error', { error: err.message });
+    next(err);
+  }
+});
+
 // ═══════════════ SERVICE PROXIES ═══════════════
 app.use('/api/music', createProxyMiddleware({
   target: process.env.MUSIC_SERVICE_URL || 'http://localhost:3002',
