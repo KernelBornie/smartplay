@@ -91,11 +91,18 @@ app.use('/auth', authLimiter, require('./routes/auth'));
 // ═══════════════ UPLOAD – direct implementation ═══════════════
 const multer = require('multer');
 const path = require('path');
+const fs = require('fs');
 const Song = require('../../../database/models/Song');
 const User = require('../../../database/models/User');
 
 const uploadStorage = multer.diskStorage({
-  destination: path.resolve(__dirname, '../../../uploads'),
+  destination: (req, file, cb) => {
+    const uploadDir = path.resolve(__dirname, '../../../uploads');
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
+    cb(null, uploadDir);
+  },
   filename: (req, file, cb) => {
     cb(null, `${Date.now()}-${file.originalname}`);
   }
@@ -110,6 +117,8 @@ app.post('/api/music/songs/upload', authLimiter, uploadMiddleware.fields([
   { name: 'cover', maxCount: 1 }
 ]), async (req, res, next) => {
   try {
+    console.log('Upload request received:', { body: req.body, files: req.files });
+    
     const token = req.headers.authorization?.replace('Bearer ', '');
     if (!token) return res.status(401).json({ success: false, error: { message: 'Please login to upload' } });
     
@@ -148,8 +157,12 @@ app.post('/api/music/songs/upload', authLimiter, uploadMiddleware.fields([
       data: song
     });
   } catch (err) {
-    logger.error('Upload error', { error: err.message });
-    next(err);
+    console.error('Upload error:', err);
+    logger.error('Upload error', { error: err.message, stack: err.stack });
+    res.status(500).json({ 
+      success: false, 
+      error: { message: err.message || 'Upload failed' } 
+    });
   }
 });
 
