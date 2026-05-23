@@ -18,7 +18,11 @@ export default function Register() {
       await register(username, email, password, role);
       navigate('/library');
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Registration failed');
+      console.error('Registration form error:', err);
+      const errorMessage = err.response?.data?.error?.message || 
+                          err.message || 
+                          'Registration failed. Please try again.';
+      setError(errorMessage);
     }
   };
 

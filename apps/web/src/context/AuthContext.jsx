@@ -36,15 +36,21 @@ export function AuthProvider({ children }) {
   }, []);
 
   const register = useCallback(async (username, email, password, role = 'listener') => {
-    const res = await api.post('/auth/register', { username, email, password, role });
-    const t = res?.data?.data?.token;
-    const u = res?.data?.data?.user;
-    if (!t || !u) throw new Error('Registration failed');
-    sessionStorage.setItem('token', t);
-    sessionStorage.setItem('user', JSON.stringify(u));
-    setToken(t);
-    setUser(u);
-    return u;
+    try {
+      const res = await api.post('/auth/register', { username, email, password, role });
+      console.log('Register response:', res.data);
+      const t = res?.data?.data?.token;
+      const u = res?.data?.data?.user;
+      if (!t || !u) throw new Error('Invalid registration response');
+      sessionStorage.setItem('token', t);
+      sessionStorage.setItem('user', JSON.stringify(u));
+      setToken(t);
+      setUser(u);
+      return u;
+    } catch (error) {
+      console.error('Registration error:', error);
+      throw error;
+    }
   }, []);
 
   const logout = useCallback(() => {
