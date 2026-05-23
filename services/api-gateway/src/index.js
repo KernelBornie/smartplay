@@ -93,7 +93,6 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const Song = require('../../../database/models/Song');
-const User = require('../../../database/models/User');
 
 const uploadStorage = multer.diskStorage({
   destination: (req, file, cb) => {
