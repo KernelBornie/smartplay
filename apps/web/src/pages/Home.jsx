@@ -6,6 +6,8 @@ import { motion } from 'framer-motion';
 import MotionBackground from '../components/MotionBackground';
 import BASE_URL from '../config';
 
+// Trigger deployment
+
 export default function Home({ onPlay }) {
   const { user } = useAuth();
   const [trending, setTrending] = useState([]);
