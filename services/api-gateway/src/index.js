@@ -172,6 +172,10 @@ app.use('/api/music', createProxyMiddleware({
   changeOrigin: true,
   pathRewrite: { '^/api/music': '' },
   proxyTimeout: 30000, timeout: 30000,
+  filter: (pathname, req) => {
+    // Exclude upload route since it's handled directly in the gateway
+    return !pathname.startsWith('/api/music/songs/upload');
+  },
   on: {
     proxyReq: (proxyReq, req) => { if (req.requestId) proxyReq.setHeader('x-request-id', req.requestId); },
     error: (err, req, res) => {
