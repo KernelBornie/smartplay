@@ -4,7 +4,6 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
-const axios = require('axios');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const {
   requestId, errorHandler, gracefulShutdown, logger, connectDB, validateEnv
@@ -82,39 +81,12 @@ app.get('/health', require('./routes/health'));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// ═══════════════ AUTH – direct HTTP handler ═══════════════
-const AUTH_SERVICE = process.env.AUTH_SERVICE_URL || 'http://localhost:3001';
+// ═══════════════ AUTH – direct implementation ═══════════════
+const jwt = require('jsonwebtoken');
+const User = require('../../../database/models/User');
+const Plan = require('../../../database/models/Plan');
 
-app.use('/auth', authLimiter, async (req, res, next) => {
-  try {
-    const url = AUTH_SERVICE + req.originalUrl.replace('/auth', '');
-    const response = await axios({
-      method: req.method,
-      url: url,
-      data: req.body,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-request-id': req.requestId,
-        'Authorization': req.headers.authorization || ''
-      },
-      timeout: 30000
-    });
-    res.status(response.status).json(response.data);
-  } catch (err) {
-    if (err.code === 'ECONNREFUSED' || err.code === 'ECONNABORTED') {
-      return res.status(502).json({
-        success: false,
-        error: { message: 'Service temporarily unavailable', code: 'SERVICE_DOWN' },
-        requestId: req.requestId
-      });
-    }
-    if (err.response) {
-      return res.status(err.response.status).json(err.response.data);
-    }
-    logger.error('Auth handler error', { error: err.message });
-    next(err);
-  }
-});
+app.use('/auth', authLimiter, require('./routes/auth'));
 
 // ═══════════════ SERVICE PROXIES ═══════════════
 app.use('/api/music', createProxyMiddleware({
