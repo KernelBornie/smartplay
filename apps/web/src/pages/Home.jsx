@@ -13,6 +13,13 @@ export default function Home({ onPlay }) {
   const [loadingCharts, setLoadingCharts] = useState(true);
   const [playingMood, setPlayingMood] = useState(null);
 
+  const getGreeting = () => {
+    const hour = new Date().getHours();
+    if (hour >= 5 && hour < 12) return 'Good Morning';
+    if (hour >= 12 && hour < 17) return 'Good Afternoon';
+    return 'Good Evening';
+  };
+
   useEffect(() => {
     api.get('/api/music/songs/trending?limit=6')
       .then(r => setTrending(r.data.data || []))
