@@ -14,7 +14,9 @@ export default function Home({ onPlay }) {
   const [playingMood, setPlayingMood] = useState(null);
 
   const getGreeting = () => {
-    const hour = new Date().getHours();
+    const now = new Date();
+    const hour = now.getHours();
+    console.log('Current time:', now.toLocaleString(), 'Hour:', hour);
     if (hour >= 5 && hour < 12) return 'Good Morning';
     if (hour >= 12 && hour < 17) return 'Good Afternoon';
     return 'Good Evening';
