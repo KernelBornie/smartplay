@@ -7,7 +7,10 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "concurrently --kill-others --names \"GATEWAY,AUTH,MUSIC,STREAM,ANALYTICS,WEB,ADMIN\" --prefix-colors \"blue,red,green,cyan,magenta,yellow,gray\" \"npm run dev -w @smartplay/api-gateway\" \"npm run dev -w @smartplay/auth-service\" \"npm run dev -w @smartplay/music-service\" \"npm run dev -w @smartplay/streaming-service\" \"npm run dev -w @smartplay/analytics-service\" \"npm run dev -w @smartplay/web\" \"npm run dev -w @smartplay/admin\"",
+    "build": "npm run build --workspace=apps/web",
+    "dev": "npm run build --workspace=apps/web && node server.js",
+    "start": "node server.js",
+    "dev:all": "concurrently --kill-others --names \"GATEWAY,AUTH,MUSIC,STREAM,ANALYTICS,WEB,ADMIN\" --prefix-colors \"blue,red,green,cyan,magenta,yellow,gray\" \"npm run dev -w @smartplay/api-gateway\" \"npm run dev -w @smartplay/auth-service\" \"npm run dev -w @smartplay/music-service\" \"npm run dev -w @smartplay/streaming-service\" \"npm run dev -w @smartplay/analytics-service\" \"npm run dev -w @smartplay/web\" \"npm run dev -w @smartplay/admin\"",
     "dev:services": "concurrently --kill-others --names \"GATEWAY,AUTH,MUSIC,STREAM,ANALYTICS\" --prefix-colors \"blue,red,green,cyan,magenta\" \"npm run dev -w @smartplay/api-gateway\" \"npm run dev -w @smartplay/auth-service\" \"npm run dev -w @smartplay/music-service\" \"npm run dev -w @smartplay/streaming-service\" \"npm run dev -w @smartplay/analytics-service\"",
     "dev:apps": "concurrently --kill-others --names \"WEB,ADMIN\" --prefix-colors \"yellow,gray\" \"npm run dev -w @smartplay/web\" \"npm run dev -w @smartplay/admin\""
   },
@@ -15,6 +18,15 @@
     "concurrently": "^9.0.1"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.12.3",
+    "multer": "^2.5.0",
     "vite": "^8.0.13"
   }
 }

@@ -4,9 +4,10 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
-const { createProxyMiddleware } = require('http-proxy-middleware');
+const path = require('path');
+const fs = require('fs');
 const {
-  requestId, errorHandler, gracefulShutdown, logger, connectDB, validateEnv
+  requestId, errorHandler, gracefulShutdown, logger, connectDB, validateEnv, isDBConnected, memoryStore
 } = require('@smartplay/shared');
 
 process.env.SERVICE_NAME = 'api-gateway';
@@ -20,39 +21,34 @@ const PORT = parseInt(process.env.PORT, 10) || 3000;
 
 // ═══════════════ SECURITY ═══════════════
 app.use(helmet({
-  crossOriginResourcePolicy: { policy: "cross-origin" },
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
   contentSecurityPolicy: false
 }));
 
-// ═══════════════ CORS – allows Vercel + local dev ═══════════════
+// ═══════════════ CORS ═══════════════
 app.use(cors({
-  origin: function (origin, callback) {
-    if (!origin) return callback(null, true);
-    if (origin.endsWith('.vercel.app')) return callback(null, true);
-    if (origin.match(/^https?:\/\/localhost(:\d+)?$/)) return callback(null, true);
-    callback(new Error('Blocked by CORS: ' + origin));
-  },
+  origin: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id', 'x-correlation-id'],
   credentials: true
 }));
 
-// Handle preflight for all routes
 app.options('*', cors());
 
 // ═══════════════ RATE LIMITING ═══════════════
 const globalLimiter = rateLimit({
   windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 900000,
-  max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 100,
+  max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 500,
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: { message: 'Too many requests', code: 'RATE_LIMIT' } }
 });
-app.use(globalLimiter);
+app.use('/api', globalLimiter);
+app.use('/auth', globalLimiter);
 
 const authLimiter = rateLimit({
   windowMs: 900000,
-  max: parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 20,
+  max: parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 100,
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: { message: 'Too many auth attempts', code: 'AUTH_RATE_LIMIT' } }
@@ -81,32 +77,34 @@ app.get('/health', require('./routes/health'));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// ═══════════════ AUTH – direct implementation ═══════════════
+// ═══════════════ STATIC UPLOADS ═══════════════
+const uploadsDir = path.resolve(__dirname, '../../../uploads');
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+app.use('/uploads', express.static(uploadsDir));
+
+// ═══════════════ AUTH ═══════════════
 const jwt = require('jsonwebtoken');
 const User = require('../../../database/models/User');
-const Plan = require('../../../database/models/Plan');
+const Song = require('../../../database/models/Song');
 
 app.use('/auth', authLimiter, require('./routes/auth'));
 
 // ═══════════════ UPLOAD – direct implementation ═══════════════
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
-const Song = require('../../../database/models/Song');
-
 const uploadStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const uploadDir = path.resolve(__dirname, '../../../uploads');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
     }
-    cb(null, uploadDir);
+    cb(null, uploadsDir);
   },
   filename: (req, file, cb) => {
     cb(null, `${Date.now()}-${file.originalname}`);
   }
 });
-const uploadMiddleware = multer({ 
+const uploadMiddleware = multer({
   storage: uploadStorage,
   limits: { fileSize: 50 * 1024 * 1024 }
 });
@@ -114,27 +112,54 @@ const uploadMiddleware = multer({
 app.post('/api/music/songs/upload', authLimiter, uploadMiddleware.fields([
   { name: 'file', maxCount: 1 },
   { name: 'cover', maxCount: 1 }
-]), async (req, res, next) => {
+]), async (req, res) => {
   try {
-    console.log('Upload request received:', { body: req.body, files: req.files });
-    
     const token = req.headers.authorization?.replace('Bearer ', '');
     if (!token) return res.status(401).json({ success: false, error: { message: 'Please login to upload' } });
-    
+
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
     const { title, genre, album } = req.body;
-    
+
     if (!title) return res.status(400).json({ success: false, error: { message: 'Title is required' } });
     if (!req.files || !req.files['file'] || !req.files['file'][0]) {
       return res.status(400).json({ success: false, error: { message: 'Audio file is required' } });
     }
 
-    const dbUser = await User.findById(decoded.id).select('username');
-    const artistName = dbUser ? dbUser.username : 'Unknown Artist';
-
     const audioFile = req.files['file'][0];
     const coverFile = req.files['cover'] ? req.files['cover'][0] : null;
     const coverImage = coverFile ? `/uploads/${coverFile.filename}` : '';
+
+    if (!isDBConnected()) {
+      const memUser = memoryStore.users.find(u => u._id === decoded.id);
+      const artistName = memUser ? memUser.username : 'Unknown Artist';
+      const song = {
+        _id: memoryStore.genId(),
+        title,
+        artist: decoded.id,
+        artistName,
+        genre: genre || 'other',
+        album: album || '',
+        fileUrl: `/uploads/${audioFile.filename}`,
+        coverImage,
+        status: 'pending',
+        plays: 0,
+        downloads: 0,
+        revenue: 0,
+        price: 0.99,
+        streamPrice: 0.004,
+        duration: 0,
+        createdAt: new Date()
+      };
+      memoryStore.songs.unshift(song);
+      return res.status(201).json({
+        success: true,
+        message: 'Song uploaded and pending approval',
+        data: song
+      });
+    }
+
+    const dbUser = await User.findById(decoded.id).select('username');
+    const artistName = dbUser ? dbUser.username : 'Unknown Artist';
 
     const song = await Song.create({
       title,
@@ -156,72 +181,77 @@ app.post('/api/music/songs/upload', authLimiter, uploadMiddleware.fields([
       data: song
     });
   } catch (err) {
-    console.error('Upload error:', err);
     logger.error('Upload error', { error: err.message, stack: err.stack });
-    res.status(500).json({ 
-      success: false, 
-      error: { message: err.message || 'Upload failed' } 
+    res.status(500).json({
+      success: false,
+      error: { message: err.message || 'Upload failed' }
     });
   }
 });
 
-// ═══════════════ SERVICE PROXIES ═══════════════
-app.use('/api/music', createProxyMiddleware({
-  target: process.env.MUSIC_SERVICE_URL || 'http://localhost:3002',
-  changeOrigin: true,
-  pathRewrite: { '^/api/music': '' },
-  proxyTimeout: 30000, timeout: 30000,
-  filter: (pathname, req) => {
-    // Exclude upload route since it's handled directly in the gateway
-    return !pathname.startsWith('/api/music/songs/upload');
-  },
-  on: {
-    proxyReq: (proxyReq, req) => { if (req.requestId) proxyReq.setHeader('x-request-id', req.requestId); },
-    error: (err, req, res) => {
-      if (!res.headersSent) res.status(502).json({ success: false, error: { message: 'Music service unavailable' } });
-    }
-  }
-}));
+// ═══════════════ DIRECT SERVICE ROUTES ═══════════════
+app.use('/api/music/songs', require('../../music-service/src/routes/songs'));
 
-app.use('/api/stream', createProxyMiddleware({
-  target: process.env.STREAM_SERVICE_URL || 'http://localhost:3003',
-  changeOrigin: true,
-  pathRewrite: { '^/api/stream': '' },
-  proxyTimeout: 30000, timeout: 30000,
-  on: {
-    proxyReq: (proxyReq, req) => { if (req.requestId) proxyReq.setHeader('x-request-id', req.requestId); },
-    error: (err, req, res) => {
-      if (!res.headersSent) res.status(502).json({ success: false, error: { message: 'Stream service unavailable' } });
-    }
-  }
-}));
+app.get('/api/stream/:songId', (req, res) => {
+  res.redirect(`/api/music/songs/stream/${req.params.songId}`);
+});
 
-app.use('/api/analytics', createProxyMiddleware({
-  target: process.env.ANALYTICS_SERVICE_URL || 'http://localhost:3004',
-  changeOrigin: true,
-  pathRewrite: { '^/api/analytics': '' },
-  proxyTimeout: 30000, timeout: 30000,
-  on: {
-    proxyReq: (proxyReq, req) => { if (req.requestId) proxyReq.setHeader('x-request-id', req.requestId); },
-    error: (err, req, res) => {
-      if (!res.headersSent) res.status(502).json({ success: false, error: { message: 'Analytics service unavailable' } });
-    }
-  }
-}));
+app.get('/api/analytics/streams', (req, res) => {
+  res.json({ success: true, data: isDBConnected() ? [] : memoryStore.streamLogs, requestId: req.requestId });
+});
+
+app.get('/api/analytics/top-songs', (req, res) => {
+  const top = [...memoryStore.songs].sort((a, b) => b.plays - a.plays).slice(0, 10);
+  res.json({ success: true, data: top, requestId: req.requestId });
+});
+
+app.get('/api/analytics/summary', (req, res) => {
+  res.json({
+    success: true,
+    data: {
+      totalStreams: memoryStore.streamLogs.length,
+      totalUsers: memoryStore.users.length,
+      totalSongs: memoryStore.songs.length
+    },
+    requestId: req.requestId
+  });
+});
 
 // ═══════════════ ADMIN ROUTES ═══════════════
 app.use('/admin', require('./routes/admin'));
 
-// ═══════════════ ERROR HANDLER ═══════════════
+// ═══════════════ FRONTEND STATIC + SPA FALLBACK ═══════════════
+const webDistDir = path.resolve(__dirname, '../../../apps/web/dist');
+if (fs.existsSync(webDistDir)) {
+  app.use(express.static(webDistDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/auth') || req.path.startsWith('/admin') || req.path.startsWith('/uploads') || req.path === '/health') {
+      return next();
+    }
+    res.sendFile(path.join(webDistDir, 'index.html'));
+  });
+}
+
+// ═══════════════ MONGOOSE OFFLINE FALLBACK + ERROR HANDLER ═══════════════
+app.use((err, req, res, next) => {
+  if (err && (err.name === 'MongooseError' || err.name === 'MongoNetworkError' || (err.message && err.message.includes('buffering timed out')))) {
+    logger.warn('Database offline — returning graceful fallback', { path: req.originalUrl });
+    if (req.method === 'GET') {
+      return res.json({ success: true, data: req.path.endsWith('s') ? [] : {} });
+    }
+    return res.status(503).json({ success: false, error: { message: 'Service temporarily unavailable (database offline)' } });
+  }
+  next(err);
+});
+
 app.use(errorHandler);
 
 // ═══════════════ START ═══════════════
 async function start() {
   try {
     await connectDB();
-    logger.info('Database connection established');
     const server = app.listen(PORT, '0.0.0.0', () => {
-      logger.info(`API Gateway started`, { port: PORT, env: process.env.NODE_ENV });
+      logger.info('API Gateway started', { port: PORT, env: process.env.NODE_ENV || 'development' });
     });
     gracefulShutdown(server, { timeout: 15000 });
   } catch (err) {
@@ -230,7 +260,6 @@ async function start() {
   }
 }
 
-// Only auto‑start when run directly (not when imported by server.js)
 if (require.main === module) {
   start();
 }

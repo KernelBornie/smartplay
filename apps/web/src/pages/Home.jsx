@@ -222,11 +222,4 @@ export default function Home({ onPlay }) {
       </div>
     </div>
   );
-}             )}
-            </div>
-          )}
-        </motion.div>
-      </div>
-    </div>
-  );
 }

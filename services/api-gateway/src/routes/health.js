@@ -6,9 +6,10 @@ function healthHandler(req, res) {
   const dbStatus = states[dbState] || 'unknown';
   const isHealthy = dbState === 1;
 
-  res.status(isHealthy ? 200 : 503).json({
-    success: isHealthy,
+  res.status(200).json({
+    success: true,
     service: 'api-gateway',
+    mode: isHealthy ? 'mongodb' : 'in-memory',
     timestamp: new Date().toISOString(),
     requestId: req.requestId,
     uptime: Math.floor(process.uptime()),

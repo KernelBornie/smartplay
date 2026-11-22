@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import BASE_URL from '../config';
 
 export default function Profile() {
   const { user } = useAuth();
@@ -56,7 +57,7 @@ export default function Profile() {
       
       <div style={{ textAlign: 'center', marginBottom: '20px' }}>
         {profile.profilePicture ? (
-          <img src={`http://localhost:3000${profile.profilePicture}`} alt="Profile" style={{ width: '100px', height: '100px', borderRadius: '50%', objectFit: 'cover' }} />
+          <img src={`${BASE_URL}${profile.profilePicture}`} alt="Profile" style={{ width: '100px', height: '100px', borderRadius: '50%', objectFit: 'cover' }} />
         ) : (
           <div style={{ width: '100px', height: '100px', borderRadius: '50%', background: '#333', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '36px' }}>
             {profile.username?.[0]?.toUpperCase()}
