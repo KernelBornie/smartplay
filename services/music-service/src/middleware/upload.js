@@ -4,15 +4,21 @@ const fs = require('fs');
 const { constants, AppError } = require('@smartplay/shared');
 const { UPLOAD_LIMITS } = constants;
 
-const uploadsDir = path.resolve(__dirname, '../../../../uploads');
-const coversDir = path.resolve(__dirname, '../../../../uploads/covers');
+const uploadsDir = process.env.VERCEL
+  ? '/tmp/smartplay-uploads'
+  : path.resolve(__dirname, '../../../../uploads');
+const coversDir = process.env.VERCEL
+  ? '/tmp/smartplay-uploads/covers'
+  : path.resolve(__dirname, '../../../../uploads/covers');
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     const dest = file.fieldname === 'cover' ? coversDir : uploadsDir;
-    if (!fs.existsSync(dest)) {
-      fs.mkdirSync(dest, { recursive: true });
-    }
+    try {
+      if (!fs.existsSync(dest)) {
+        fs.mkdirSync(dest, { recursive: true });
+      }
+    } catch {}
     cb(null, dest);
   },
   filename: (req, file, cb) => {

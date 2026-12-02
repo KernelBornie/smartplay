@@ -73,12 +73,21 @@ app.use((req, res, next) => {
 // ═══════════════ HEALTH ═══════════════
 app.get('/health', require('./routes/health'));
 
-// ═══════════════ STATIC UPLOADS ═══════════════
-const uploadsDir = path.resolve(__dirname, '../../../uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
+// ═══════════════ STATIC UPLOADS & SEEDED AUDIO ═══════════════
+const uploadsDir = process.env.VERCEL
+  ? '/tmp/smartplay-uploads'
+  : path.resolve(__dirname, '../../../uploads');
+try {
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+} catch {}
 app.use('/uploads', express.static(uploadsDir));
+
+const aistudioAssetsDir = path.resolve(__dirname, '../../../public/assets/aistudio');
+if (fs.existsSync(aistudioAssetsDir)) {
+  app.use('/assets/aistudio', express.static(aistudioAssetsDir));
+}
 
 // ═══════════════ BODY PARSING ═══════════════
 app.use(express.json({ limit: '50mb' }));

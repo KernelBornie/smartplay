@@ -5,6 +5,14 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import MotionBackground from '../components/MotionBackground';
 import BASE_URL from '../config';
+import {
+  saveCatalogCache,
+  getCachedCatalog,
+  getOfflineSongIds,
+  fetchAndCacheSongOffline,
+  syncAllSongsOffline,
+  downloadSongFile
+} from '../services/offlineStore';
 
 export default function Home({ onPlay }) {
   const { user } = useAuth();
@@ -12,6 +20,10 @@ export default function Home({ onPlay }) {
   const [topCharts, setTopCharts] = useState([]);
   const [loadingCharts, setLoadingCharts] = useState(true);
   const [playingMood, setPlayingMood] = useState(null);
+  const [moodNotice, setMoodNotice] = useState('');
+  const [offlineIds, setOfflineIds] = useState(new Set());
+  const [savingId, setSavingId] = useState(null);
+  const [syncProgress, setSyncProgress] = useState(null);
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -20,14 +32,36 @@ export default function Home({ onPlay }) {
     return 'Good Evening';
   };
 
+  const refreshOfflineIds = async () => {
+    const ids = await getOfflineSongIds();
+    setOfflineIds(ids);
+  };
+
   useEffect(() => {
+    refreshOfflineIds();
+
     api.get('/api/music/songs/trending?limit=6')
-      .then(r => setTrending(r.data.data || []))
-      .catch(() => setTrending([]));
+      .then(r => {
+        const list = r.data.data || [];
+        if (list.length > 0) {
+          setTrending(list);
+        } else {
+          setTrending(getCachedCatalog().slice(0, 6));
+        }
+      })
+      .catch(() => setTrending(getCachedCatalog().slice(0, 6)));
 
     api.get('/api/music/songs/charts')
-      .then(r => setTopCharts(r.data.data || []))
-      .catch(() => setTopCharts([]))
+      .then(r => {
+        const list = r.data.data || [];
+        if (list.length > 0) {
+          setTopCharts(list);
+          saveCatalogCache(list);
+        } else {
+          setTopCharts(getCachedCatalog());
+        }
+      })
+      .catch(() => setTopCharts(getCachedCatalog()))
       .finally(() => setLoadingCharts(false));
   }, []);
 
@@ -37,18 +71,61 @@ export default function Home({ onPlay }) {
     }
   };
 
+  const handleSaveOffline = async (e, song) => {
+    e.stopPropagation();
+    setSavingId(song._id);
+    try {
+      await fetchAndCacheSongOffline(song);
+      await refreshOfflineIds();
+    } catch (err) {
+      setMoodNotice(`Could not cache "${song.title}" while offline.`);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleDownload = async (e, song) => {
+    e.stopPropagation();
+    try {
+      await downloadSongFile(song);
+      await refreshOfflineIds();
+    } catch (err) {
+      setMoodNotice(`Download failed for "${song.title}".`);
+    }
+  };
+
+  const handleSyncAll = async () => {
+    const all = topCharts.length > 0 ? topCharts : trending;
+    if (all.length === 0) return;
+    setSyncProgress({ done: 0, total: all.length });
+    await syncAllSongsOffline(all, (done, total) => setSyncProgress({ done, total }));
+    await refreshOfflineIds();
+    setSyncProgress(null);
+  };
+
   const playMood = async (mood) => {
     setPlayingMood(mood);
+    setMoodNotice('');
     try {
       const res = await api.get(`/api/music/songs?genre=${mood}&limit=5`);
       const songs = res.data?.data || [];
       if (songs.length > 0) {
         playSong(songs[0]);
       } else {
-        alert(`No "${mood}" songs found. Try uploading or approving some ${mood} music!`);
+        const cachedMatch = getCachedCatalog().find(s => (s.genre || '').toLowerCase() === mood.toLowerCase());
+        if (cachedMatch) {
+          playSong(cachedMatch);
+        } else {
+          setMoodNotice(`No "${mood}" songs found yet. Playing from Library or upload a ${mood} track!`);
+        }
       }
-    } catch (err) {
-      alert('Failed to load mood songs.');
+    } catch {
+      const cachedMatch = getCachedCatalog().find(s => (s.genre || '').toLowerCase() === mood.toLowerCase());
+      if (cachedMatch) {
+        playSong(cachedMatch);
+      } else {
+        setMoodNotice(`No offline "${mood}" songs cached yet.`);
+      }
     } finally {
       setPlayingMood(null);
     }
@@ -79,24 +156,39 @@ export default function Home({ onPlay }) {
             marginBottom: '32px',
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'center'
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '16px'
           }}>
           <div>
             <h1 style={{ fontSize: '36px', marginBottom: '8px' }}>
               👋 {getGreeting()}, {user?.username || 'Guest'}
             </h1>
             <p style={{ color: '#888', fontSize: '16px' }}>
-              {user ? 'Continue your musical journey' : 'Discover your sound'}
+              {user ? 'Continue your musical journey' : 'Discover your sound — online or 100% offline'}
             </p>
-            {user && (
-              <div style={{ display: 'flex', gap: '20px', marginTop: '16px', color: '#aaa' }}>
-                <span>🎧 4h 32m this week</span>
-                <span>❤️ 23 liked songs</span>
-              </div>
-            )}
+            <div style={{ display: 'flex', gap: '16px', marginTop: '16px', color: '#aaa', flexWrap: 'wrap', alignItems: 'center' }}>
+              <span>📥 {offlineIds.size} songs ready offline</span>
+              <button
+                onClick={handleSyncAll}
+                disabled={!!syncProgress}
+                style={{
+                  padding: '8px 16px',
+                  background: '#1db954',
+                  color: '#000',
+                  border: 'none',
+                  borderRadius: '20px',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  cursor: 'pointer'
+                }}
+              >
+                {syncProgress ? `Syncing ${syncProgress.done}/${syncProgress.total}...` : '📥 Save All Songs Offline'}
+              </button>
+            </div>
           </div>
           {!user && (
-            <a href="/register" style={{
+            <Link to="/register" style={{
               padding: '14px 32px',
               background: '#1db954',
               color: '#000',
@@ -105,33 +197,70 @@ export default function Home({ onPlay }) {
               textDecoration: 'none'
             }}>
               Get Started Free
-            </a>
+            </Link>
           )}
         </motion.div>
+
+        {moodNotice && (
+          <div style={{ background: '#f39c1222', color: '#f39c12', padding: '12px 16px', borderRadius: '10px', marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>{moodNotice}</span>
+            <button onClick={() => setMoodNotice('')} style={{ background: 'none', border: 'none', color: '#f39c12', cursor: 'pointer' }}>✕</button>
+          </div>
+        )}
 
         {/* Trending Section */}
         {trending.length > 0 && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }} style={{ marginBottom: '32px' }}>
             <h3 style={{ marginBottom: '16px' }}>🔥 Trending in Lusaka</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '16px' }}>
-              {trending.map((song) => (
-                <motion.div key={song._id} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => playSong(song)} style={{
-                  background: '#111',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  cursor: 'pointer',
-                  transition: 'background 0.2s'
-                }}>
-                  <div style={{
-                    width: '100%', height: '120px',
-                    background: song.coverImage ? `url(${BASE_URL}${song.coverImage}) center/cover no-repeat` : '#1db95433',
-                    borderRadius: '8px', marginBottom: '10px'
-                  }} />
-                  <div style={{ fontWeight: 'bold' }}>{song.title}</div>
-                  <div style={{ color: '#888', fontSize: '13px' }}>{song.artistName}</div>
-                  <div style={{ color: '#1db954', fontSize: '12px', marginTop: '4px' }}>🔥 {song.plays} plays</div>
-                </motion.div>
-              ))}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '16px' }}>
+              {trending.map((song) => {
+                const isOffline = offlineIds.has(song._id);
+                return (
+                  <motion.div key={song._id} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => playSong(song)} style={{
+                    background: '#111',
+                    borderRadius: '12px',
+                    padding: '16px',
+                    cursor: 'pointer',
+                    transition: 'background 0.2s'
+                  }}>
+                    <div style={{
+                      width: '100%', height: '120px',
+                      background: song.coverImage ? `url(${BASE_URL}${song.coverImage}) center/cover no-repeat` : '#1db95433',
+                      borderRadius: '8px', marginBottom: '10px'
+                    }} />
+                    <div style={{ fontWeight: 'bold' }}>{song.title}</div>
+                    <div style={{ color: '#888', fontSize: '13px' }}>{song.artistName}</div>
+                    <div style={{ color: '#1db954', fontSize: '12px', marginTop: '4px', marginBottom: '10px' }}>🔥 {song.plays} plays</div>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        onClick={(e) => handleSaveOffline(e, song)}
+                        disabled={savingId === song._id}
+                        style={{
+                          flex: 1, padding: '6px 8px',
+                          background: isOffline ? '#1db95422' : '#222',
+                          color: isOffline ? '#1db954' : '#fff',
+                          border: isOffline ? '1px solid #1db954' : '1px solid #333',
+                          borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                        }}
+                      >
+                        {savingId === song._id ? 'Saving...' : isOffline ? '✓ Offline' : '📥 Save'}
+                      </button>
+                      <button
+                        onClick={(e) => handleDownload(e, song)}
+                        style={{
+                          padding: '6px 10px',
+                          background: '#3498db',
+                          color: '#fff',
+                          border: 'none',
+                          borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                        }}
+                      >
+                        ⬇
+                      </button>
+                    </div>
+                  </motion.div>
+                );
+              })}
             </div>
           </motion.div>
         )}
@@ -172,35 +301,63 @@ export default function Home({ onPlay }) {
             <div style={{ color: '#888', textAlign: 'center', padding: '20px' }}>Loading charts...</div>
           ) : topCharts.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {topCharts.map((song, i) => (
-                <motion.div
-                  key={song._id || i}
-                  whileHover={{ scale: 1.01 }}
-                  onClick={() => playSong(song)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '16px',
-                    padding: '12px',
-                    background: '#111',
-                    borderRadius: '8px',
-                    cursor: 'pointer'
-                  }}
-                >
-                  <div style={{ width: '30px', color: '#888', fontWeight: 'bold' }}>{i+1}</div>
-                  {song.coverImage ? (
-                    <img src={`${BASE_URL}${song.coverImage}`} alt="" style={{ width: '40px', height: '40px', borderRadius: '4px', objectFit: 'cover' }} />
-                  ) : (
-                    <div style={{ width: '40px', height: '40px', background: '#333', borderRadius: '4px' }} />
-                  )}
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 'bold' }}>{song.title}</div>
-                    <div style={{ color: '#888', fontSize: '13px' }}>{song.artistName}</div>
-                  </div>
-                  <div style={{ color: '#1db954', fontSize: '13px' }}>🔥 {song.plays}</div>
-                  <div style={{ color: '#1db954', fontSize: '18px' }}>▶</div>
-                </motion.div>
-              ))}
+              {topCharts.map((song, i) => {
+                const isOffline = offlineIds.has(song._id);
+                return (
+                  <motion.div
+                    key={song._id || i}
+                    whileHover={{ scale: 1.01 }}
+                    onClick={() => playSong(song)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '16px',
+                      padding: '12px',
+                      background: '#111',
+                      borderRadius: '8px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <div style={{ width: '30px', color: '#888', fontWeight: 'bold' }}>{i + 1}</div>
+                    {song.coverImage ? (
+                      <img src={`${BASE_URL}${song.coverImage}`} alt="" style={{ width: '40px', height: '40px', borderRadius: '4px', objectFit: 'cover' }} />
+                    ) : (
+                      <div style={{ width: '40px', height: '40px', background: '#333', borderRadius: '4px' }} />
+                    )}
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 'bold' }}>{song.title}</div>
+                      <div style={{ color: '#888', fontSize: '13px' }}>{song.artistName}</div>
+                    </div>
+                    <div style={{ color: '#1db954', fontSize: '13px' }}>🔥 {song.plays}</div>
+                    <button
+                      onClick={(e) => handleSaveOffline(e, song)}
+                      disabled={savingId === song._id}
+                      style={{
+                        padding: '6px 10px',
+                        background: isOffline ? '#1db95422' : '#222',
+                        color: isOffline ? '#1db954' : '#fff',
+                        border: isOffline ? '1px solid #1db954' : '1px solid #333',
+                        borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                      }}
+                    >
+                      {savingId === song._id ? '...' : isOffline ? '✓ Offline' : '📥 Offline'}
+                    </button>
+                    <button
+                      onClick={(e) => handleDownload(e, song)}
+                      style={{
+                        padding: '6px 10px',
+                        background: '#3498db',
+                        color: '#fff',
+                        border: 'none',
+                        borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                      }}
+                    >
+                      ⬇
+                    </button>
+                    <div style={{ color: '#1db954', fontSize: '18px' }}>▶</div>
+                  </motion.div>
+                );
+              })}
             </div>
           ) : (
             <div style={{

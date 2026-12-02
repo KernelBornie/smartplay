@@ -121,8 +121,9 @@ router.get('/stream/:id', async (req, res, next) => {
       ? path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''))
       : '';
     const hasFile = Boolean(filePath && fs.existsSync(filePath));
+    const isSeededCdnAsset = Boolean(song.fileUrl && song.fileUrl.startsWith('/public/assets/aistudio/'));
 
-    if (!hasFile && isDBConnected()) {
+    if (!hasFile && !isSeededCdnAsset && isDBConnected()) {
       throw AppError.notFound('Audio file not found');
     }
 
@@ -166,6 +167,10 @@ router.get('/stream/:id', async (req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'no-cache');
+
+    if (process.env.VERCEL && isSeededCdnAsset) {
+      return res.redirect(302, `/assets/aistudio/${path.basename(song.fileUrl)}`);
+    }
 
     if (hasFile) {
       const stat = fs.statSync(filePath);
@@ -230,8 +235,9 @@ router.get('/download/:id', async (req, res, next) => {
       ? path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''))
       : '';
     const hasFile = Boolean(filePath && fs.existsSync(filePath));
+    const isSeededCdnAsset = Boolean(song.fileUrl && song.fileUrl.startsWith('/public/assets/aistudio/'));
 
-    if (!hasFile && isDBConnected()) {
+    if (!hasFile && !isSeededCdnAsset && isDBConnected()) {
       throw AppError.notFound('Audio file not found');
     }
 
@@ -272,12 +278,18 @@ router.get('/download/:id', async (req, res, next) => {
       });
     }
 
+    if (process.env.VERCEL && isSeededCdnAsset) {
+      return res.redirect(302, `/assets/aistudio/${path.basename(song.fileUrl)}`);
+    }
+
     if (hasFile) {
-      res.download(filePath, `${song.title}.mp3`);
+      const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
+      res.download(filePath, `${safeName}.mp3`);
     } else {
       const audioBuf = mockStore.getDemoAudioBuffer(song);
+      const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
       res.setHeader('Content-Type', 'audio/wav');
-      res.setHeader('Content-Disposition', `attachment; filename="${song.title}.wav"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}.wav"`);
       res.setHeader('Content-Length', audioBuf.length);
       res.send(audioBuf);
     }

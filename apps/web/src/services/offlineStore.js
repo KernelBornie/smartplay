@@ -1,0 +1,325 @@
+import BASE_URL from '../config';
+
+const DB_NAME = 'smartplay-offline-db';
+const DB_VERSION = 1;
+const STORE_AUDIO = 'audioBlobs';
+const CATALOG_KEY = 'smartplay_catalog_cache_v1';
+
+// Built-in fallback catalog so app always has songs even if opened cold offline
+export const FALLBACK_SONGS = [
+  {
+    _id: '650000000000000000000301',
+    title: 'Nshanakile (feat. T-Low)',
+    artistName: 'Slick Bowy feat. T-Low',
+    genre: 'chill',
+    album: 'Official Audio',
+    coverImage: '/backgrounds/bg1.jpg',
+    plays: 742,
+    downloads: 41,
+    revenue: 23.47,
+    price: 0.99,
+    baseFreq: 220
+  },
+  {
+    _id: '650000000000000000000302',
+    title: 'Ukulondolola Ukushupa',
+    artistName: 'Slick Bowy',
+    genre: 'coding',
+    album: 'Stay Pure',
+    coverImage: '/backgrounds/bg2.jpg',
+    plays: 618,
+    downloads: 32,
+    revenue: 18.47,
+    price: 0.99,
+    baseFreq: 261.63
+  },
+  {
+    _id: '650000000000000000000303',
+    title: 'Under The Rank',
+    artistName: 'Slick Bowy',
+    genre: 'party',
+    album: 'The Hard Way',
+    coverImage: '/backgrounds/bg3.jpg',
+    plays: 480,
+    downloads: 23,
+    revenue: 13.42,
+    price: 0.99,
+    baseFreq: 293.66
+  },
+  {
+    _id: '650000000000000000000201',
+    title: 'Lusaka Nights',
+    artistName: 'Wizzy Sandando',
+    genre: 'chill',
+    album: 'Copperbelt Sessions',
+    coverImage: '/backgrounds/bg4.jpg',
+    plays: 245,
+    downloads: 12,
+    revenue: 6.98,
+    price: 0.99,
+    baseFreq: 220
+  },
+  {
+    _id: '650000000000000000000202',
+    title: 'Midnight Code',
+    artistName: 'Kabombo Kangombe',
+    genre: 'coding',
+    album: 'Deep Focus',
+    coverImage: '/backgrounds/bg5.jpg',
+    plays: 188,
+    downloads: 7,
+    revenue: 4.25,
+    price: 0.99,
+    baseFreq: 261.63
+  },
+  {
+    _id: '650000000000000000000203',
+    title: 'Zambezi Flow',
+    artistName: 'Wizzy Sandando',
+    genre: 'workout',
+    album: 'Lusaka Vibes',
+    coverImage: '/backgrounds/bg6.jpg',
+    plays: 175,
+    downloads: 6,
+    revenue: 3.70,
+    price: 0.99,
+    baseFreq: 293.66
+  },
+  {
+    _id: '650000000000000000000204',
+    title: 'Morning Grace',
+    artistName: 'Kabombo Kangombe',
+    genre: 'worship',
+    album: 'Sunrise',
+    coverImage: '/backgrounds/bg7.jpg',
+    plays: 122,
+    downloads: 5,
+    revenue: 2.99,
+    price: 0.99,
+    baseFreq: 329.63
+  },
+  {
+    _id: '650000000000000000000205',
+    title: 'Highway Drive',
+    artistName: 'Wizzy Sandando',
+    genre: 'driving',
+    album: 'Open Road',
+    coverImage: '/backgrounds/bg1.jpg',
+    plays: 98,
+    downloads: 3,
+    revenue: 1.89,
+    price: 0.99,
+    baseFreq: 392.0
+  }
+];
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB not available'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_AUDIO)) {
+        db.createObjectStore(STORE_AUDIO, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export function saveCatalogCache(songs) {
+  try {
+    if (Array.isArray(songs) && songs.length > 0) {
+      localStorage.setItem(CATALOG_KEY, JSON.stringify(songs));
+    }
+  } catch (e) {}
+}
+
+export function getCachedCatalog() {
+  try {
+    const raw = localStorage.getItem(CATALOG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch (e) {}
+  return FALLBACK_SONGS;
+}
+
+export async function getOfflineSongIds() {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_AUDIO, 'readonly');
+      const store = tx.objectStore(STORE_AUDIO);
+      const req = store.getAllKeys();
+      req.onsuccess = () => resolve(new Set(req.result || []));
+      req.onerror = () => resolve(new Set());
+    });
+  } catch {
+    return new Set();
+  }
+}
+
+export async function getOfflineAudioRecord(songId) {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_AUDIO, 'readonly');
+      const store = tx.objectStore(STORE_AUDIO);
+      const req = store.get(songId);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAudioBlobOffline(song, blob) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_AUDIO, 'readwrite');
+    const store = tx.objectStore(STORE_AUDIO);
+    store.put({
+      id: song._id,
+      title: song.title,
+      artistName: song.artistName,
+      mimeType: blob.type || 'audio/mpeg',
+      size: blob.size,
+      blob,
+      savedAt: Date.now()
+    });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function removeAudioOffline(songId) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_AUDIO, 'readwrite');
+    tx.objectStore(STORE_AUDIO).delete(songId);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function fetchAndCacheSongOffline(song) {
+  const existing = await getOfflineAudioRecord(song._id);
+  if (existing && existing.blob) return existing;
+
+  const url = `${BASE_URL}/api/music/songs/stream/${song._id}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to cache audio (${res.status})`);
+  const blob = await res.blob();
+  await saveAudioBlobOffline(song, blob);
+  return { id: song._id, blob, mimeType: blob.type || 'audio/mpeg' };
+}
+
+export async function syncAllSongsOffline(songs, onProgress) {
+  let completed = 0;
+  for (const song of songs) {
+    try {
+      await fetchAndCacheSongOffline(song);
+    } catch (e) {
+      console.warn('Offline sync failed for', song.title, e);
+    }
+    completed += 1;
+    if (onProgress) onProgress(completed, songs.length);
+  }
+}
+
+// Synthesize a small valid WAV blob in browser if user plays an un-cached track while completely offline
+function synthesizeFallbackWavBlob(song) {
+  const sampleRate = 22050;
+  const durationSec = 8;
+  const numSamples = sampleRate * durationSec;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  const base = song?.baseFreq || 261.63;
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const sample = 0.2 * Math.sin(2 * Math.PI * base * t) + 0.1 * Math.sin(2 * Math.PI * base * 1.5 * t);
+    view.setInt16(44 + i * 2, Math.floor(sample * 32767), true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+// Resolves a playable audio URL (uses IndexedDB blob if offline/saved, or fetches & caches in background)
+export async function resolvePlayableUrl(song) {
+  if (!song || !song._id) return null;
+
+  const cached = await getOfflineAudioRecord(song._id);
+  if (cached && cached.blob) {
+    return { url: URL.createObjectURL(cached.blob), isObjectUrl: true, offlineReady: true };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const wavBlob = synthesizeFallbackWavBlob(song);
+    return { url: URL.createObjectURL(wavBlob), isObjectUrl: true, offlineReady: false };
+  }
+
+  // Online: stream directly and cache in background for future offline playback
+  const streamUrl = `${BASE_URL}/api/music/songs/stream/${song._id}`;
+  fetchAndCacheSongOffline(song).catch(() => {});
+  return { url: streamUrl, isObjectUrl: false, offlineReady: false };
+}
+
+// Downloads a song to the user's device (works both online and 100% offline from IndexedDB)
+export async function downloadSongFile(song) {
+  if (!song || !song._id) return;
+  const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
+
+  const triggerBlobDownload = (blob, mime) => {
+    const ext = (mime || blob.type || '').includes('wav') ? 'wav' : 'mp3';
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = `${safeName}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  };
+
+  const cached = await getOfflineAudioRecord(song._id);
+  if (cached && cached.blob) {
+    triggerBlobDownload(cached.blob, cached.mimeType);
+    return;
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const wavBlob = synthesizeFallbackWavBlob(song);
+    triggerBlobDownload(wavBlob, 'audio/wav');
+    return;
+  }
+
+  // Fetch via download endpoint (increments download count & earnings on server) and save blob offline too
+  const res = await fetch(`${BASE_URL}/api/music/songs/download/${song._id}`);
+  if (!res.ok) throw new Error('Download failed');
+  const blob = await res.blob();
+  saveAudioBlobOffline(song, blob).catch(() => {});
+  triggerBlobDownload(blob, blob.type);
+}

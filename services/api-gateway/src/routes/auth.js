@@ -10,10 +10,14 @@ const User = require('../../../../database/models/User');
 const Plan = require('../../../../database/models/Plan');
 const mockStore = require('../../../../database/mockStore');
 
-const profilesDir = path.resolve(__dirname, '../../../../uploads/profiles');
-if (!fs.existsSync(profilesDir)) {
-  fs.mkdirSync(profilesDir, { recursive: true });
-}
+const profilesDir = process.env.VERCEL
+  ? '/tmp/smartplay-uploads/profiles'
+  : path.resolve(__dirname, '../../../../uploads/profiles');
+try {
+  if (!fs.existsSync(profilesDir)) {
+    fs.mkdirSync(profilesDir, { recursive: true });
+  }
+} catch {}
 
 // Multer for profile pictures
 const storage = multer.diskStorage({

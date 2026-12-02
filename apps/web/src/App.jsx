@@ -12,20 +12,25 @@ import Dashboard from './pages/Dashboard';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import Player from './components/Player';
+import { PWAInstallButton, OfflineIndicator } from './components/PWAComponents';
 
 export default function App() {
   const { user, logout } = useAuth();
   const [currentTrack, setCurrentTrack] = useState(null);
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', paddingBottom: currentTrack ? '80px' : 0 }}>
+    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', paddingBottom: currentTrack ? '92px' : 0 }}>
+      <OfflineIndicator />
+
       <nav style={{
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        padding: '16px 32px', background: '#111', borderBottom: '1px solid #222'
+        padding: '16px 32px', background: '#111', borderBottom: '1px solid #222',
+        flexWrap: 'wrap', gap: '12px'
       }}>
         <Link to="/" style={{ fontSize: '24px', fontWeight: 'bold', color: '#1db954' }}>SmartPlay</Link>
-        <div style={{ display: 'flex', gap: '20px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <Link to="/library">Library</Link>
+          <PWAInstallButton />
           {user && (
             <>
               <Link to="/dashboard">Dashboard</Link>
@@ -57,7 +62,7 @@ export default function App() {
           <Route path="/register" element={<Register />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
-          <Route path="/library" element={user ? <Library onPlay={setCurrentTrack} /> : <Navigate to="/login" />} />
+          <Route path="/library" element={<Library onPlay={setCurrentTrack} />} />
           <Route path="/dashboard" element={user ? <Dashboard /> : <Navigate to="/login" />} />
           <Route path="/profile" element={user ? <Profile /> : <Navigate to="/login" />} />
           <Route path="/upload" element={user ? <Upload /> : <Navigate to="/login" />} />

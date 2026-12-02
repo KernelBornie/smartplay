@@ -47,6 +47,7 @@ const adminId = '650000000000000000000101';
 const artist1Id = '650000000000000000000102';
 const artist2Id = '650000000000000000000103';
 const listenerId = '650000000000000000000104';
+const slickBowyId = '650000000000000000000105';
 
 const users = [
   {
@@ -61,6 +62,22 @@ const users = [
     totalStreams: 0,
     totalDownloads: 0,
     totalEarnings: 0,
+    frozen: false,
+    createdAt: new Date()
+  },
+  {
+    _id: slickBowyId,
+    username: 'Slick Bowy',
+    email: 'slickbowy@smartplay.com',
+    password: defaultHash,
+    role: 'artist',
+    profilePicture: '',
+    bio: 'Zambian Hip-Hop & Afrobeats Artist — Stay Pure Forever',
+    genre: 'hip-hop',
+    plan: premiumPlanId,
+    totalStreams: 1840,
+    totalDownloads: 96,
+    totalEarnings: 55.36,
     frozen: false,
     createdAt: new Date()
   },
@@ -113,49 +130,112 @@ const users = [
   }
 ];
 
+const featuredUploads = [
+  {
+    _id: '650000000000000000000301',
+    title: 'Nshanakile (feat. T-Low)',
+    artist: slickBowyId,
+    artistName: 'Slick Bowy feat. T-Low',
+    genre: 'chill',
+    album: 'Official Audio',
+    duration: 215,
+    fileUrl: '/public/assets/aistudio/Slick_Bowy_feat_T-Low-Nshanakile_Official_Audio__-_Slick_Bowy_4873b4fb.mp3',
+    coverImage: '/backgrounds/bg1.jpg',
+    status: 'approved',
+    plays: 742,
+    downloads: 41,
+    revenue: 23.47,
+    price: 0.99,
+    streamPrice: 0.004,
+    baseFreq: 220,
+    createdAt: new Date(Date.now() - 100000)
+  },
+  {
+    _id: '650000000000000000000302',
+    title: 'Ukulondolola Ukushupa',
+    artist: slickBowyId,
+    artistName: 'Slick Bowy',
+    genre: 'coding',
+    album: 'Stay Pure',
+    duration: 276,
+    fileUrl: '/public/assets/aistudio/Slick_Bowy-Ukulondolola_Ukushupa_-_Slick_Bowy_c422a11f.mp3',
+    coverImage: '/backgrounds/bg2.jpg',
+    status: 'approved',
+    plays: 618,
+    downloads: 32,
+    revenue: 18.47,
+    price: 0.99,
+    streamPrice: 0.004,
+    baseFreq: 261.63,
+    createdAt: new Date(Date.now() - 200000)
+  },
+  {
+    _id: '650000000000000000000303',
+    title: 'Under The Rank',
+    artist: slickBowyId,
+    artistName: 'Slick Bowy',
+    genre: 'party',
+    album: 'The Hard Way',
+    duration: 205,
+    fileUrl: '/public/assets/aistudio/Slick_Bowy-Under_The_Rank_Official_Music_Video__-_Slick_Bowy_124b2682.mp3',
+    coverImage: '/backgrounds/bg3.jpg',
+    status: 'approved',
+    plays: 480,
+    downloads: 23,
+    revenue: 13.42,
+    price: 0.99,
+    streamPrice: 0.004,
+    baseFreq: 293.66,
+    createdAt: new Date(Date.now() - 300000)
+  }
+];
+
 const uploadsDir = path.resolve(__dirname, '../uploads');
 const existingMp3s = fs.existsSync(uploadsDir)
   ? fs.readdirSync(uploadsDir).filter(f => f.endsWith('.mp3')).sort()
   : [];
 
 const seedSongMeta = [
-  { title: 'Lusaka Nights', artist: artist1Id, artistName: 'Wizzy Sandando', genre: 'chill', album: 'Copperbelt Sessions', plays: 245, downloads: 12, revenue: 6.98, baseFreq: 220 },
-  { title: 'Midnight Code', artist: artist2Id, artistName: 'Kabombo Kangombe', genre: 'coding', album: 'Deep Focus', plays: 188, downloads: 7, revenue: 4.25, baseFreq: 261.63 },
-  { title: 'Zambezi Flow', artist: artist1Id, artistName: 'Wizzy Sandando', genre: 'party', album: 'Lusaka Vibes', plays: 175, downloads: 6, revenue: 3.70, baseFreq: 293.66 },
-  { title: 'Morning Grace', artist: artist2Id, artistName: 'Kabombo Kangombe', genre: 'worship', album: 'Sunrise', plays: 122, downloads: 5, revenue: 2.99, baseFreq: 329.63 },
-  { title: 'Highway Drive', artist: artist1Id, artistName: 'Wizzy Sandando', genre: 'driving', album: 'Open Road', plays: 98, downloads: 3, revenue: 1.89, baseFreq: 392.0 }
+  { title: 'Lusaka Nights', artist: artist1Id, artistName: 'Wizzy Sandando', genre: 'chill', album: 'Copperbelt Sessions', plays: 245, downloads: 12, revenue: 6.98, baseFreq: 220, coverImage: '/backgrounds/bg4.jpg' },
+  { title: 'Midnight Code', artist: artist2Id, artistName: 'Kabombo Kangombe', genre: 'coding', album: 'Deep Focus', plays: 188, downloads: 7, revenue: 4.25, baseFreq: 261.63, coverImage: '/backgrounds/bg5.jpg' },
+  { title: 'Zambezi Flow', artist: artist1Id, artistName: 'Wizzy Sandando', genre: 'workout', album: 'Lusaka Vibes', plays: 175, downloads: 6, revenue: 3.70, baseFreq: 293.66, coverImage: '/backgrounds/bg6.jpg' },
+  { title: 'Morning Grace', artist: artist2Id, artistName: 'Kabombo Kangombe', genre: 'worship', album: 'Sunrise', plays: 122, downloads: 5, revenue: 2.99, baseFreq: 329.63, coverImage: '/backgrounds/bg7.jpg' },
+  { title: 'Highway Drive', artist: artist1Id, artistName: 'Wizzy Sandando', genre: 'driving', album: 'Open Road', plays: 98, downloads: 3, revenue: 1.89, baseFreq: 392.0, coverImage: '/backgrounds/bg1.jpg' }
 ];
 
-const songs = seedSongMeta.map((meta, idx) => {
-  const diskFile = existingMp3s[idx];
-  return {
-    _id: `65000000000000000000020${idx + 1}`,
-    title: meta.title,
-    artist: meta.artist,
-    artistName: meta.artistName,
-    genre: meta.genre,
-    album: meta.album,
-    duration: 180,
-    fileUrl: diskFile ? `/uploads/${diskFile}` : '',
-    baseFreq: meta.baseFreq,
-    coverImage: '',
-    status: 'approved',
-    plays: meta.plays,
-    downloads: meta.downloads,
-    revenue: meta.revenue,
-    price: 0.99,
-    streamPrice: 0.004,
-    createdAt: new Date(Date.now() - idx * 3600000)
-  };
-});
+const songs = [
+  ...featuredUploads,
+  ...seedSongMeta.map((meta, idx) => {
+    const diskFile = existingMp3s[idx];
+    return {
+      _id: `65000000000000000000020${idx + 1}`,
+      title: meta.title,
+      artist: meta.artist,
+      artistName: meta.artistName,
+      genre: meta.genre,
+      album: meta.album,
+      duration: 180,
+      fileUrl: diskFile ? `/uploads/${diskFile}` : '',
+      baseFreq: meta.baseFreq,
+      coverImage: meta.coverImage || '',
+      status: 'approved',
+      plays: meta.plays,
+      downloads: meta.downloads,
+      revenue: meta.revenue,
+      price: 0.99,
+      streamPrice: 0.004,
+      createdAt: new Date(Date.now() - (idx + 4) * 3600000)
+    };
+  })
+];
 
-const streamLogs = songs.slice(0, 3).map((song, idx) => ({
+const streamLogs = songs.slice(0, 4).map((song, idx) => ({
   _id: genId(),
   user: listenerId,
   song: song._id,
   artist: song.artist,
   type: 'stream',
-  duration: 180,
+  duration: song.duration || 180,
   revenue: 0.004,
   ip: '127.0.0.1',
   createdAt: new Date(Date.now() - idx * 600000)
@@ -170,7 +250,6 @@ function findSongById(id) {
   return song;
 }
 
-// Generate a valid 12-second 16-bit PCM WAV buffer for seeded tracks when MP3 files are absent on disk
 const audioCache = new Map();
 function getDemoAudioBuffer(song) {
   const key = song._id;
@@ -186,9 +265,9 @@ function getDemoAudioBuffer(song) {
   buffer.writeUInt32LE(36 + dataSize, 4);
   buffer.write('WAVE', 8);
   buffer.write('fmt ', 12);
-  buffer.writeUInt32LE(16, 16); // PCM
-  buffer.writeUInt16LE(1, 20);  // linear PCM
-  buffer.writeUInt16LE(1, 22);  // mono
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
   buffer.writeUInt32LE(sampleRate, 24);
   buffer.writeUInt32LE(sampleRate * 2, 28);
   buffer.writeUInt16LE(2, 32);

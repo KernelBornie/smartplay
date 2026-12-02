@@ -17,10 +17,22 @@ export default function Dashboard() {
     api.get('/admin/dashboard')
       .then(res => {
         setData(res.data.data);
+        try {
+          localStorage.setItem(`smartplay_dashboard_${user?.id || user?.email}`, JSON.stringify(res.data.data));
+        } catch {}
         setError(false);
         setRetrying(false);
       })
       .catch(() => {
+        try {
+          const cached = localStorage.getItem(`smartplay_dashboard_${user?.id || user?.email}`);
+          if (cached) {
+            setData(JSON.parse(cached));
+            setError(false);
+            setRetrying(false);
+            return;
+          }
+        } catch {}
         setError(true);
         setRetrying(false);
       });
