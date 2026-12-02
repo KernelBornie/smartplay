@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -11,17 +11,29 @@ import {
   fetchAndCacheSongOffline,
   removeAudioOffline,
   syncAllSongsOffline,
-  downloadSongFile
+  downloadSongFile,
+  getLocalSongs,
+  importLocalAudioFiles,
+  collectFilesFromDirectoryHandle,
+  removeLocalSong
 } from '../services/offlineStore';
 
 export default function Library() {
   const [songs, setSongs] = useState([]);
+  const [localSongs, setLocalSongs] = useState(() => getLocalSongs());
   const [loading, setLoading] = useState(true);
   const [offlineIds, setOfflineIds] = useState(new Set());
   const [savingId, setSavingId] = useState(null);
   const [downloadingId, setDownloadingId] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
-  const [filterOfflineOnly, setFilterOfflineOnly] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [deviceNotice, setDeviceNotice] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [activeTab, setActiveTab] = useState('all'); // 'all' | 'device' | 'offline'
+
+  const fileInputRef = useRef(null);
+  const folderInputRef = useRef(null);
+
   const { user } = useAuth();
   const {
     currentTrack,
@@ -39,6 +51,7 @@ export default function Library() {
 
   useEffect(() => {
     refreshOfflineIds();
+    setLocalSongs(getLocalSongs());
 
     api.get('/api/music/songs')
       .then(res => {
@@ -54,11 +67,68 @@ export default function Library() {
       .finally(() => setLoading(false));
   }, []);
 
-  const displayedSongs = filterOfflineOnly ? songs.filter(s => offlineIds.has(s._id)) : songs;
+  const allSongs = [...localSongs, ...songs];
+  const displayedSongs =
+    activeTab === 'device'
+      ? localSongs
+      : activeTab === 'offline'
+        ? allSongs.filter(s => offlineIds.has(s._id) || s.isLocal)
+        : allSongs;
 
   const playStream = (song) => {
-    playTrack(song, displayedSongs.length > 0 ? displayedSongs : songs);
+    const list = displayedSongs.length > 0 ? displayedSongs : allSongs;
+    playTrack(song, list);
     setTimeout(refreshOfflineIds, 400);
+  };
+
+  const handleImportFiles = async (fileList) => {
+    if (!fileList || fileList.length === 0) return;
+    setImporting(true);
+    setDeviceNotice('');
+    try {
+      const imported = await importLocalAudioFiles(fileList);
+      const updatedLocal = getLocalSongs();
+      setLocalSongs(updatedLocal);
+      await refreshOfflineIds();
+
+      if (imported.length === 0) {
+        setDeviceNotice('No supported audio files found (MP3, WAV, M4A, AAC, OGG, FLAC, OPUS).');
+      } else {
+        setDeviceNotice(`Added ${imported.length} song${imported.length > 1 ? 's' : ''} from your device.`);
+        setActiveTab('device');
+        if (!currentTrack) {
+          playTrack(imported[0], [...imported, ...updatedLocal.filter(s => !imported.some(i => i._id === s._id))]);
+        }
+      }
+    } catch {
+      setDeviceNotice('Could not read selected audio files from device.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleScanFolder = async () => {
+    if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function') {
+      try {
+        const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+        setImporting(true);
+        const files = await collectFilesFromDirectoryHandle(dirHandle);
+        await handleImportFiles(files);
+        return;
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          setImporting(false);
+          return;
+        }
+      }
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleRemoveLocal = async (songId) => {
+    const updated = await removeLocalSong(songId);
+    setLocalSongs(updated);
+    await refreshOfflineIds();
   };
 
   const toggleOfflineSave = async (song) => {
@@ -95,27 +165,58 @@ export default function Library() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '24px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
         <div>
           <h2 style={{ fontSize: '28px', marginBottom: '4px' }}>Library</h2>
           <p style={{ color: '#888' }}>
-            {user?.role === 'artist' ? 'Your music catalog' : 'Stream, save offline, and download music'}
+            {user?.role === 'artist' ? 'Your music catalog & device songs' : 'Stream, save offline, and play songs from your device'}
           </p>
         </div>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
           <button
-            onClick={() => setFilterOfflineOnly(v => !v)}
+            onClick={() => setActiveTab('all')}
             style={{
-              padding: '8px 16px',
-              background: filterOfflineOnly ? '#1db954' : '#222',
-              color: filterOfflineOnly ? '#000' : '#fff',
+              padding: '8px 14px',
+              background: activeTab === 'all' ? '#1db954' : '#222',
+              color: activeTab === 'all' ? '#000' : '#fff',
               border: '1px solid #333',
               borderRadius: '20px',
               fontWeight: 'bold',
-              fontSize: '13px'
+              fontSize: '13px',
+              cursor: 'pointer'
             }}
           >
-            {filterOfflineOnly ? `✓ Offline Saved (${offlineIds.size})` : `Show Offline Only (${offlineIds.size})`}
+            All ({allSongs.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('device')}
+            style={{
+              padding: '8px 14px',
+              background: activeTab === 'device' ? '#1db954' : '#222',
+              color: activeTab === 'device' ? '#000' : '#fff',
+              border: '1px solid #333',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            📱 On Device ({localSongs.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('offline')}
+            style={{
+              padding: '8px 14px',
+              background: activeTab === 'offline' ? '#1db954' : '#222',
+              color: activeTab === 'offline' ? '#000' : '#fff',
+              border: '1px solid #333',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            ✓ Offline ({offlineIds.size})
           </button>
           <button
             onClick={handleSyncAll}
@@ -127,7 +228,8 @@ export default function Library() {
               border: 'none',
               borderRadius: '20px',
               fontWeight: 'bold',
-              fontSize: '13px'
+              fontSize: '13px',
+              cursor: 'pointer'
             }}
           >
             {syncProgress ? `Saving ${syncProgress.done}/${syncProgress.total}...` : '📥 Save All Offline'}
@@ -135,13 +237,133 @@ export default function Library() {
         </div>
       </div>
 
+      {/* Local Device Music Import Bar */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragging(false);
+          handleImportFiles(e.dataTransfer?.files);
+        }}
+        style={{
+          background: isDragging ? '#1db95422' : '#141414',
+          border: isDragging ? '2px dashed #1db954' : '1px dashed #333',
+          borderRadius: '14px',
+          padding: '18px 20px',
+          marginBottom: '22px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '14px'
+        }}
+      >
+        <div>
+          <div style={{ fontWeight: 'bold', fontSize: '15px', marginBottom: '4px' }}>
+            📱 Play Songs Saved on This Device
+          </div>
+          <div style={{ color: '#999', fontSize: '13px' }}>
+            Select MP3, WAV, M4A, AAC, OGG, or FLAC files from your phone or computer — or drag & drop them here.
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={importing}
+            style={{
+              padding: '9px 16px',
+              background: '#1db954',
+              color: '#000',
+              border: 'none',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            {importing ? 'Importing...' : '+ Pick Audio Files'}
+          </button>
+          <button
+            onClick={handleScanFolder}
+            disabled={importing}
+            style={{
+              padding: '9px 16px',
+              background: '#222',
+              color: '#fff',
+              border: '1px solid #333',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            📁 Scan Music Folder
+          </button>
+        </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+          onChange={(e) => {
+            handleImportFiles(e.target.files);
+            e.target.value = '';
+          }}
+          style={{ display: 'none' }}
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          webkitdirectory=""
+          directory=""
+          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+          onChange={(e) => {
+            handleImportFiles(e.target.files);
+            e.target.value = '';
+          }}
+          style={{ display: 'none' }}
+        />
+      </div>
+
+      {deviceNotice && (
+        <div style={{
+          background: '#1db95422',
+          border: '1px solid #1db95444',
+          color: '#1db954',
+          padding: '10px 14px',
+          borderRadius: '10px',
+          marginBottom: '18px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          fontSize: '13px'
+        }}>
+          <span>{deviceNotice}</span>
+          <button onClick={() => setDeviceNotice('')} style={{ background: 'none', border: 'none', color: '#1db954', cursor: 'pointer' }}>✕</button>
+        </div>
+      )}
+
       {currentTrack && (
         <div style={{
           background: '#111', padding: '20px', borderRadius: '12px',
           marginBottom: '24px', textAlign: 'center', border: '1px solid #222'
         }}>
-          {currentTrack.coverImage && (
+          {currentTrack.coverImage ? (
             <img src={`${BASE_URL}${currentTrack.coverImage}`} alt="" style={{ width: '160px', height: '160px', borderRadius: '12px', objectFit: 'cover', marginBottom: '12px' }} />
+          ) : (
+            <div style={{
+              width: '120px', height: '120px', background: '#1db95422', border: '1px solid #1db95455',
+              borderRadius: '14px', margin: '0 auto 12px', display: 'flex', alignItems: 'center',
+              justifyContent: 'center', fontSize: '42px'
+            }}>
+              {currentTrack.isLocal ? '📱' : '🎵'}
+            </div>
           )}
           <div style={{ fontSize: '18px', fontWeight: 'bold', marginBottom: '4px' }}>
             Now Playing: {currentTrack.title}
@@ -150,41 +372,52 @@ export default function Library() {
             {currentTrack.artistName || 'Unknown Artist'}
           </div>
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '16px', marginBottom: '12px' }}>
-            <button onClick={prevTrack} style={{ padding: '8px 14px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '16px' }}>
+            <button onClick={prevTrack} style={{ padding: '8px 14px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '16px', cursor: 'pointer' }}>
               ⏮ Prev
             </button>
-            <button onClick={togglePlay} style={{ padding: '10px 22px', background: '#1db954', color: '#000', border: 'none', borderRadius: '24px', fontSize: '16px', fontWeight: 'bold' }}>
+            <button onClick={togglePlay} style={{ padding: '10px 22px', background: '#1db954', color: '#000', border: 'none', borderRadius: '24px', fontSize: '16px', fontWeight: 'bold', cursor: 'pointer' }}>
               {isPlaying ? '⏸ Pause' : '▶ Play'}
             </button>
-            <button onClick={() => nextTrack(false)} style={{ padding: '8px 14px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '16px' }}>
+            <button onClick={() => nextTrack(false)} style={{ padding: '8px 14px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '16px', cursor: 'pointer' }}>
               Next ⏭
             </button>
           </div>
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
-            <span style={{ background: '#1db95422', color: '#1db954', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
-              ▶ {currentTrack.plays} plays
-            </span>
-            <span style={{ background: '#3498db22', color: '#3498db', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
-              ⬇ {currentTrack.downloads} downloads
-            </span>
-            <span style={{ background: '#f39c1222', color: '#f39c12', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
-              ${currentTrack.revenue?.toFixed(2)} earned
-            </span>
-          </div>
+          {!currentTrack.isLocal && (
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <span style={{ background: '#1db95422', color: '#1db954', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
+                ▶ {currentTrack.plays} plays
+              </span>
+              <span style={{ background: '#3498db22', color: '#3498db', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
+                ⬇ {currentTrack.downloads} downloads
+              </span>
+              <span style={{ background: '#f39c1222', color: '#f39c12', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
+                ${currentTrack.revenue?.toFixed(2)} earned
+              </span>
+            </div>
+          )}
         </div>
       )}
 
-      {loading ? (
+      {loading && localSongs.length === 0 ? (
         <p style={{ color: '#888' }}>Loading...</p>
       ) : displayedSongs.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '60px 0' }}>
+        <div style={{ textAlign: 'center', padding: '48px 0' }}>
           <p style={{ color: '#888', fontSize: '18px', marginBottom: '16px' }}>
-            {filterOfflineOnly ? 'No offline songs saved yet' : 'No songs yet'}
+            {activeTab === 'device'
+              ? 'No local songs added from this device yet'
+              : activeTab === 'offline'
+                ? 'No offline songs saved yet'
+                : 'No songs yet'}
           </p>
-          {filterOfflineOnly ? (
-            <button onClick={() => setFilterOfflineOnly(false)} style={{
+          {activeTab === 'device' ? (
+            <button onClick={() => fileInputRef.current?.click()} style={{
               padding: '12px 24px', background: '#1db954', color: '#000',
-              border: 'none', borderRadius: '20px', fontWeight: 'bold'
+              border: 'none', borderRadius: '20px', fontWeight: 'bold', cursor: 'pointer'
+            }}>+ Pick Songs from Device</button>
+          ) : activeTab === 'offline' ? (
+            <button onClick={() => setActiveTab('all')} style={{
+              padding: '12px 24px', background: '#1db954', color: '#000',
+              border: 'none', borderRadius: '20px', fontWeight: 'bold', cursor: 'pointer'
             }}>View All Songs</button>
           ) : (
             <Link to="/upload" style={{
@@ -196,7 +429,7 @@ export default function Library() {
       ) : (
         <div style={{ display: 'grid', gap: '8px' }}>
           {displayedSongs.map((song, i) => {
-            const isOffline = offlineIds.has(song._id);
+            const isOffline = offlineIds.has(song._id) || song.isLocal;
             const isCurrent = currentTrack?._id === song._id;
             return (
               <div key={song._id || i} style={{
@@ -209,7 +442,12 @@ export default function Library() {
                   {song.coverImage ? (
                     <img src={`${BASE_URL}${song.coverImage}`} alt="" style={{ width: '44px', height: '44px', borderRadius: '6px', objectFit: 'cover' }} />
                   ) : (
-                    <div style={{ width: '44px', height: '44px', background: '#333', borderRadius: '6px' }} />
+                    <div style={{
+                      width: '44px', height: '44px', background: song.isLocal ? '#1db95422' : '#333',
+                      borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px'
+                    }}>
+                      {song.isLocal ? '📱' : '🎵'}
+                    </div>
                   )}
                   <button onClick={() => playStream(song)} style={{
                     width: '44px', height: '44px', background: '#1db954', border: 'none',
@@ -220,38 +458,61 @@ export default function Library() {
                   <div>
                     <div style={{ fontWeight: 'bold' }}>{song.title}</div>
                     <div style={{ color: '#888', fontSize: '13px' }}>
-                      {song.artistName || 'Unknown'} · {song.genre} · {song.plays} plays
-                      {isOffline && <span style={{ color: '#1db954', marginLeft: '8px' }}>● Offline</span>}
+                      {song.artistName || 'Unknown'} · {song.isLocal ? 'Device File' : `${song.genre} · ${song.plays} plays`}
+                      {song.isLocal ? (
+                        <span style={{ color: '#1db954', marginLeft: '8px' }}>📱 On Device</span>
+                      ) : isOffline ? (
+                        <span style={{ color: '#1db954', marginLeft: '8px' }}>● Offline</span>
+                      ) : null}
                     </div>
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <span style={{ color: '#f39c12', fontSize: '13px', fontWeight: 'bold' }}>
-                    ${song.revenue?.toFixed(2)}
-                  </span>
-                  <button
-                    onClick={() => toggleOfflineSave(song)}
-                    disabled={savingId === song._id}
-                    style={{
-                      padding: '8px 12px',
-                      background: isOffline ? '#1db95422' : '#222',
-                      color: isOffline ? '#1db954' : '#fff',
-                      border: isOffline ? '1px solid #1db954' : '1px solid #333',
-                      borderRadius: '6px', cursor: 'pointer', fontSize: '13px'
-                    }}
-                  >
-                    {savingId === song._id ? 'Saving...' : isOffline ? '✓ Offline' : '📥 Save Offline'}
-                  </button>
-                  <button
-                    onClick={() => downloadSong(song)}
-                    disabled={downloadingId === song._id}
-                    style={{
-                      padding: '8px 16px', background: '#3498db', color: '#fff',
-                      border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '13px'
-                    }}
-                  >
-                    {downloadingId === song._id ? 'Downloading...' : '⬇ Download'}
-                  </button>
+                  {song.isLocal ? (
+                    <button
+                      onClick={() => handleRemoveLocal(song._id)}
+                      style={{
+                        padding: '8px 12px',
+                        background: '#2a1818',
+                        color: '#e74c3c',
+                        border: '1px solid #e74c3c44',
+                        borderRadius: '6px',
+                        cursor: 'pointer',
+                        fontSize: '13px'
+                      }}
+                    >
+                      🗑 Remove
+                    </button>
+                  ) : (
+                    <>
+                      <span style={{ color: '#f39c12', fontSize: '13px', fontWeight: 'bold' }}>
+                        ${song.revenue?.toFixed(2)}
+                      </span>
+                      <button
+                        onClick={() => toggleOfflineSave(song)}
+                        disabled={savingId === song._id}
+                        style={{
+                          padding: '8px 12px',
+                          background: isOffline ? '#1db95422' : '#222',
+                          color: isOffline ? '#1db954' : '#fff',
+                          border: isOffline ? '1px solid #1db954' : '1px solid #333',
+                          borderRadius: '6px', cursor: 'pointer', fontSize: '13px'
+                        }}
+                      >
+                        {savingId === song._id ? 'Saving...' : isOffline ? '✓ Offline' : '📥 Save Offline'}
+                      </button>
+                      <button
+                        onClick={() => downloadSong(song)}
+                        disabled={downloadingId === song._id}
+                        style={{
+                          padding: '8px 16px', background: '#3498db', color: '#fff',
+                          border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '13px'
+                        }}
+                      >
+                        {downloadingId === song._id ? 'Downloading...' : '⬇ Download'}
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );

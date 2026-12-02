@@ -4,6 +4,9 @@ const DB_NAME = 'smartplay-offline-db';
 const DB_VERSION = 1;
 const STORE_AUDIO = 'audioBlobs';
 const CATALOG_KEY = 'smartplay_catalog_cache_v1';
+const LOCAL_SONGS_KEY = 'smartplay_local_songs_v1';
+
+const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.webm', '.wma'];
 
 // Built-in fallback catalog so app always has songs even if opened cold offline
 export const FALLBACK_SONGS = [
@@ -150,6 +153,107 @@ export function getCachedCatalog() {
   return FALLBACK_SONGS;
 }
 
+export function getLocalSongs() {
+  try {
+    const raw = localStorage.getItem(LOCAL_SONGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {}
+  return [];
+}
+
+function saveLocalSongsList(list) {
+  try {
+    localStorage.setItem(LOCAL_SONGS_KEY, JSON.stringify(list));
+  } catch (e) {}
+}
+
+export function isAudioFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith('audio/')) return true;
+  const lower = (file.name || '').toLowerCase();
+  return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+function parseTrackMetadataFromFile(file) {
+  const rawName = (file.name || 'Local Track').replace(/\.[^/.]+$/, '').replace(/_/g, ' ').trim();
+  const parts = rawName.split(/\s+-\s+/);
+  let artistName = 'On This Device';
+  let title = rawName || 'Local Track';
+
+  if (parts.length >= 2) {
+    artistName = parts[0].trim() || 'On This Device';
+    title = parts.slice(1).join(' - ').trim() || rawName;
+  }
+
+  // Deterministic ID so re-importing the same file updates cleanly without duplicates
+  const slug = `${file.name}_${file.size}`.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 64);
+  const id = `local_${slug}`;
+
+  return {
+    _id: id,
+    title,
+    artistName,
+    genre: 'device',
+    album: 'Device Music',
+    coverImage: '',
+    plays: 0,
+    downloads: 0,
+    revenue: 0,
+    price: 0,
+    isLocal: true,
+    fileName: file.name,
+    fileSize: file.size,
+    mimeType: file.type || 'audio/mpeg',
+    addedAt: Date.now()
+  };
+}
+
+export async function importLocalAudioFiles(fileList) {
+  const files = Array.from(fileList || []).filter(isAudioFile);
+  if (files.length === 0) return [];
+
+  const existing = getLocalSongs();
+  const byId = new Map(existing.map((s) => [s._id, s]));
+  const imported = [];
+
+  for (const file of files) {
+    const song = parseTrackMetadataFromFile(file);
+    await saveAudioBlobOffline(song, file);
+    byId.set(song._id, song);
+    imported.push(song);
+  }
+
+  const updated = Array.from(byId.values()).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  saveLocalSongsList(updated);
+  return imported;
+}
+
+export async function collectFilesFromDirectoryHandle(dirHandle) {
+  const collected = [];
+  for await (const entry of dirHandle.values()) {
+    if (entry.kind === 'file') {
+      const file = await entry.getFile();
+      if (isAudioFile(file)) collected.push(file);
+    } else if (entry.kind === 'directory') {
+      const nested = await collectFilesFromDirectoryHandle(entry);
+      collected.push(...nested);
+    }
+  }
+  return collected;
+}
+
+export async function removeLocalSong(songId) {
+  const existing = getLocalSongs().filter((s) => s._id !== songId);
+  saveLocalSongsList(existing);
+  try {
+    await removeAudioOffline(songId);
+  } catch {}
+  return existing;
+}
+
 export async function getOfflineSongIds() {
   try {
     const db = await openDB();
@@ -189,7 +293,7 @@ export async function saveAudioBlobOffline(song, blob) {
       id: song._id,
       title: song.title,
       artistName: song.artistName,
-      mimeType: blob.type || 'audio/mpeg',
+      mimeType: blob.type || song.mimeType || 'audio/mpeg',
       size: blob.size,
       blob,
       savedAt: Date.now()
@@ -212,6 +316,7 @@ export async function removeAudioOffline(songId) {
 export async function fetchAndCacheSongOffline(song) {
   const existing = await getOfflineAudioRecord(song._id);
   if (existing && existing.blob) return existing;
+  if (song?.isLocal) return null;
 
   const url = `${BASE_URL}/api/music/songs/stream/${song._id}`;
   const res = await fetch(url);
@@ -267,13 +372,17 @@ function synthesizeFallbackWavBlob(song) {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-// Resolves a playable audio URL (uses IndexedDB blob if offline/saved, or fetches & caches in background)
+// Resolves a playable audio URL (uses IndexedDB blob if offline/saved/local, or fetches & caches in background)
 export async function resolvePlayableUrl(song) {
   if (!song || !song._id) return null;
 
   const cached = await getOfflineAudioRecord(song._id);
   if (cached && cached.blob) {
     return { url: URL.createObjectURL(cached.blob), isObjectUrl: true, offlineReady: true };
+  }
+
+  if (song.isLocal || String(song._id).startsWith('local_')) {
+    return null;
   }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -287,13 +396,26 @@ export async function resolvePlayableUrl(song) {
   return { url: streamUrl, isObjectUrl: false, offlineReady: false };
 }
 
+function getExtFromMimeOrName(mime, fileName) {
+  if (fileName && fileName.includes('.')) {
+    return fileName.split('.').pop().toLowerCase();
+  }
+  const m = (mime || '').toLowerCase();
+  if (m.includes('wav')) return 'wav';
+  if (m.includes('ogg')) return 'ogg';
+  if (m.includes('flac')) return 'flac';
+  if (m.includes('aac') || m.includes('mp4') || m.includes('m4a')) return 'm4a';
+  if (m.includes('webm')) return 'webm';
+  return 'mp3';
+}
+
 // Downloads a song to the user's device (works both online and 100% offline from IndexedDB)
 export async function downloadSongFile(song) {
   if (!song || !song._id) return;
   const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
 
   const triggerBlobDownload = (blob, mime) => {
-    const ext = (mime || blob.type || '').includes('wav') ? 'wav' : 'mp3';
+    const ext = getExtFromMimeOrName(mime || blob.type, song.fileName);
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = objUrl;
@@ -307,6 +429,10 @@ export async function downloadSongFile(song) {
   const cached = await getOfflineAudioRecord(song._id);
   if (cached && cached.blob) {
     triggerBlobDownload(cached.blob, cached.mimeType);
+    return;
+  }
+
+  if (song.isLocal || String(song._id).startsWith('local_')) {
     return;
   }
 

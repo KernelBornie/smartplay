@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -13,7 +13,9 @@ import {
   getOfflineSongIds,
   fetchAndCacheSongOffline,
   syncAllSongsOffline,
-  downloadSongFile
+  downloadSongFile,
+  getLocalSongs,
+  importLocalAudioFiles
 } from '../services/offlineStore';
 
 export default function Home() {
@@ -21,12 +23,14 @@ export default function Home() {
   const { playTrack, currentTrack, isPlaying } = usePlayer();
   const [trending, setTrending] = useState([]);
   const [topCharts, setTopCharts] = useState([]);
+  const [localSongs, setLocalSongs] = useState(() => getLocalSongs());
   const [loadingCharts, setLoadingCharts] = useState(true);
   const [playingMood, setPlayingMood] = useState(null);
   const [moodNotice, setMoodNotice] = useState('');
   const [offlineIds, setOfflineIds] = useState(new Set());
   const [savingId, setSavingId] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
+  const deviceFileInputRef = useRef(null);
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -104,6 +108,23 @@ export default function Home() {
     await syncAllSongsOffline(all, (done, total) => setSyncProgress({ done, total }));
     await refreshOfflineIds();
     setSyncProgress(null);
+  };
+
+  const handleDeviceFiles = async (fileList) => {
+    if (!fileList || fileList.length === 0) return;
+    try {
+      const imported = await importLocalAudioFiles(fileList);
+      const updated = getLocalSongs();
+      setLocalSongs(updated);
+      await refreshOfflineIds();
+      if (imported.length === 0) {
+        setMoodNotice('No supported audio files selected (MP3, WAV, M4A, AAC, OGG, FLAC).');
+      } else {
+        playTrack(imported[0], updated);
+      }
+    } catch {
+      setMoodNotice('Could not read audio files from this device.');
+    }
   };
 
   const playMood = async (mood) => {
@@ -190,6 +211,32 @@ export default function Home() {
               >
                 {syncProgress ? `Syncing ${syncProgress.done}/${syncProgress.total}...` : '📥 Save All Songs Offline'}
               </button>
+              <button
+                onClick={() => deviceFileInputRef.current?.click()}
+                style={{
+                  padding: '8px 16px',
+                  background: '#222',
+                  color: '#fff',
+                  border: '1px solid #333',
+                  borderRadius: '20px',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  cursor: 'pointer'
+                }}
+              >
+                📱 Play Device Songs
+              </button>
+              <input
+                ref={deviceFileInputRef}
+                type="file"
+                multiple
+                accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+                onChange={(e) => {
+                  handleDeviceFiles(e.target.files);
+                  e.target.value = '';
+                }}
+                style={{ display: 'none' }}
+              />
             </div>
           </div>
           {!user && (
@@ -211,6 +258,56 @@ export default function Home() {
             <span>{moodNotice}</span>
             <button onClick={() => setMoodNotice('')} style={{ background: 'none', border: 'none', color: '#f39c12', cursor: 'pointer' }}>✕</button>
           </div>
+        )}
+
+        {/* Local Device Songs Section */}
+        {localSongs.length > 0 && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ marginBottom: '32px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
+              <h3 style={{ margin: 0 }}>📱 On This Device ({localSongs.length})</h3>
+              <Link to="/library" style={{ color: '#1db954', fontSize: '13px', fontWeight: 'bold' }}>
+                Manage in Library →
+              </Link>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '14px' }}>
+              {localSongs.slice(0, 8).map((song) => {
+                const isCurrent = currentTrack?._id === song._id;
+                return (
+                  <motion.div
+                    key={song._id}
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.98 }}
+                    onClick={() => handlePlaySong(song, localSongs)}
+                    style={{
+                      background: isCurrent ? '#1db95422' : '#111',
+                      border: isCurrent ? '1px solid #1db954' : '1px solid #222',
+                      borderRadius: '12px',
+                      padding: '14px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <span style={{
+                        background: '#1db954', color: '#000', borderRadius: '50%',
+                        width: '36px', height: '36px', display: 'flex', alignItems: 'center',
+                        justifyContent: 'center', fontWeight: 'bold', fontSize: '14px', flexShrink: 0
+                      }}>
+                        {isCurrent && isPlaying ? '⏸' : '▶'}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 'bold', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {song.title}
+                        </div>
+                        <div style={{ color: '#888', fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {song.artistName}
+                        </div>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
+          </motion.div>
         )}
 
         {/* Trending Section */}

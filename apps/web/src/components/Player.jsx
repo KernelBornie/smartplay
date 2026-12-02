@@ -156,7 +156,11 @@ export default function Player() {
             </Link>
             <div style={{ color: '#888', fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {currentTrack.artistName || 'Unknown'}
-              {isOfflineReady && <span style={{ color: '#1db954', marginLeft: '6px' }}>● Offline</span>}
+              {currentTrack.isLocal ? (
+                <span style={{ color: '#1db954', marginLeft: '6px' }}>📱 Device</span>
+              ) : isOfflineReady ? (
+                <span style={{ color: '#1db954', marginLeft: '6px' }}>● Offline</span>
+              ) : null}
             </div>
           </div>
         </div>

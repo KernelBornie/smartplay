@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import { usePlayer } from '../context/PlayerContext';
-import { getCachedCatalog, downloadSongFile } from '../services/offlineStore';
+import { getCachedCatalog, getLocalSongs, downloadSongFile } from '../services/offlineStore';
 import BASE_URL from '../config';
 
 export default function Player() {
@@ -23,12 +23,15 @@ export default function Player() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const catalog = getCachedCatalog();
+      const localSongs = getLocalSongs();
+      const catalog = [...localSongs, ...getCachedCatalog()];
       let found = catalog.find(s => s._id === id) || { _id: id, title: 'Track', artistName: '' };
-      try {
-        const res = await api.get(`/api/music/songs/${id}`);
-        if (res.data?.data) found = res.data.data;
-      } catch {}
+      if (!String(id).startsWith('local_')) {
+        try {
+          const res = await api.get(`/api/music/songs/${id}`);
+          if (res.data?.data) found = res.data.data;
+        } catch {}
+      }
       if (cancelled) return;
       setSong(found);
 
