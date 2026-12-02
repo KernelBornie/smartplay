@@ -1,6 +1,6 @@
-import { useState } from 'react';
 import { Routes, Route, Link, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
+import { usePlayer } from './context/PlayerContext';
 import Home from './pages/Home';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -16,10 +16,10 @@ import { PWAInstallButton, OfflineIndicator } from './components/PWAComponents';
 
 export default function App() {
   const { user, logout } = useAuth();
-  const [currentTrack, setCurrentTrack] = useState(null);
+  const { currentTrack } = usePlayer();
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', paddingBottom: currentTrack ? '92px' : 0 }}>
+    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', paddingBottom: currentTrack ? '110px' : 0 }}>
       <OfflineIndicator />
 
       <nav style={{
@@ -57,12 +57,12 @@ export default function App() {
 
       <main style={{ flex: 1, padding: '32px' }}>
         <Routes>
-          <Route path="/" element={<Home onPlay={setCurrentTrack} />} />
+          <Route path="/" element={<Home />} />
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
-          <Route path="/library" element={<Library onPlay={setCurrentTrack} />} />
+          <Route path="/library" element={<Library />} />
           <Route path="/dashboard" element={user ? <Dashboard /> : <Navigate to="/login" />} />
           <Route path="/profile" element={user ? <Profile /> : <Navigate to="/login" />} />
           <Route path="/upload" element={user ? <Upload /> : <Navigate to="/login" />} />
@@ -70,9 +70,7 @@ export default function App() {
         </Routes>
       </main>
 
-      {currentTrack && (
-        <Player currentTrack={currentTrack} onClose={() => setCurrentTrack(null)} />
-      )}
+      <Player />
     </div>
   );
 }

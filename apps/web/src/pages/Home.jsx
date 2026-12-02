@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { usePlayer } from '../context/PlayerContext';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import MotionBackground from '../components/MotionBackground';
+import { PWAInstallBanner } from '../components/PWAComponents';
 import BASE_URL from '../config';
 import {
   saveCatalogCache,
@@ -14,8 +16,9 @@ import {
   downloadSongFile
 } from '../services/offlineStore';
 
-export default function Home({ onPlay }) {
+export default function Home() {
   const { user } = useAuth();
+  const { playTrack, currentTrack, isPlaying } = usePlayer();
   const [trending, setTrending] = useState([]);
   const [topCharts, setTopCharts] = useState([]);
   const [loadingCharts, setLoadingCharts] = useState(true);
@@ -65,9 +68,9 @@ export default function Home({ onPlay }) {
       .finally(() => setLoadingCharts(false));
   }, []);
 
-  const playSong = (song) => {
-    if (onPlay && song?._id) {
-      onPlay(song);
+  const handlePlaySong = (song, list) => {
+    if (song?._id) {
+      playTrack(song, list);
     }
   };
 
@@ -77,7 +80,7 @@ export default function Home({ onPlay }) {
     try {
       await fetchAndCacheSongOffline(song);
       await refreshOfflineIds();
-    } catch (err) {
+    } catch {
       setMoodNotice(`Could not cache "${song.title}" while offline.`);
     } finally {
       setSavingId(null);
@@ -89,7 +92,7 @@ export default function Home({ onPlay }) {
     try {
       await downloadSongFile(song);
       await refreshOfflineIds();
-    } catch (err) {
+    } catch {
       setMoodNotice(`Download failed for "${song.title}".`);
     }
   };
@@ -107,22 +110,22 @@ export default function Home({ onPlay }) {
     setPlayingMood(mood);
     setMoodNotice('');
     try {
-      const res = await api.get(`/api/music/songs?genre=${mood}&limit=5`);
+      const res = await api.get(`/api/music/songs?genre=${mood}&limit=10`);
       const songs = res.data?.data || [];
       if (songs.length > 0) {
-        playSong(songs[0]);
+        handlePlaySong(songs[0], songs);
       } else {
-        const cachedMatch = getCachedCatalog().find(s => (s.genre || '').toLowerCase() === mood.toLowerCase());
-        if (cachedMatch) {
-          playSong(cachedMatch);
+        const cachedMatches = getCachedCatalog().filter(s => (s.genre || '').toLowerCase() === mood.toLowerCase());
+        if (cachedMatches.length > 0) {
+          handlePlaySong(cachedMatches[0], cachedMatches);
         } else {
-          setMoodNotice(`No "${mood}" songs found yet. Playing from Library or upload a ${mood} track!`);
+          setMoodNotice(`No "${mood}" songs found yet. Play from Library or upload a ${mood} track!`);
         }
       }
     } catch {
-      const cachedMatch = getCachedCatalog().find(s => (s.genre || '').toLowerCase() === mood.toLowerCase());
-      if (cachedMatch) {
-        playSong(cachedMatch);
+      const cachedMatches = getCachedCatalog().filter(s => (s.genre || '').toLowerCase() === mood.toLowerCase());
+      if (cachedMatches.length > 0) {
+        handlePlaySong(cachedMatches[0], cachedMatches);
       } else {
         setMoodNotice(`No offline "${mood}" songs cached yet.`);
       }
@@ -147,6 +150,8 @@ export default function Home({ onPlay }) {
       <MotionBackground />
 
       <div style={{ color: '#fff', position: 'relative', zIndex: 1 }}>
+        <PWAInstallBanner />
+
         {/* Hero Section */}
         <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}
           style={{
@@ -215,19 +220,36 @@ export default function Home({ onPlay }) {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '16px' }}>
               {trending.map((song) => {
                 const isOffline = offlineIds.has(song._id);
+                const isCurrent = currentTrack?._id === song._id;
                 return (
-                  <motion.div key={song._id} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => playSong(song)} style={{
-                    background: '#111',
-                    borderRadius: '12px',
-                    padding: '16px',
-                    cursor: 'pointer',
-                    transition: 'background 0.2s'
-                  }}>
+                  <motion.div
+                    key={song._id}
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.98 }}
+                    onClick={() => handlePlaySong(song, trending)}
+                    style={{
+                      background: isCurrent ? '#1db95422' : '#111',
+                      border: isCurrent ? '1px solid #1db954' : '1px solid transparent',
+                      borderRadius: '12px',
+                      padding: '16px',
+                      cursor: 'pointer',
+                      transition: 'background 0.2s'
+                    }}
+                  >
                     <div style={{
                       width: '100%', height: '120px',
                       background: song.coverImage ? `url(${BASE_URL}${song.coverImage}) center/cover no-repeat` : '#1db95433',
-                      borderRadius: '8px', marginBottom: '10px'
-                    }} />
+                      borderRadius: '8px', marginBottom: '10px', position: 'relative'
+                    }}>
+                      <span style={{
+                        position: 'absolute', bottom: '8px', right: '8px',
+                        background: '#1db954', color: '#000', borderRadius: '50%',
+                        width: '32px', height: '32px', display: 'flex', alignItems: 'center',
+                        justifyContent: 'center', fontWeight: 'bold', fontSize: '14px'
+                      }}>
+                        {isCurrent && isPlaying ? '⏸' : '▶'}
+                      </span>
+                    </div>
                     <div style={{ fontWeight: 'bold' }}>{song.title}</div>
                     <div style={{ color: '#888', fontSize: '13px' }}>{song.artistName}</div>
                     <div style={{ color: '#1db954', fontSize: '12px', marginTop: '4px', marginBottom: '10px' }}>🔥 {song.plays} plays</div>
@@ -303,22 +325,24 @@ export default function Home({ onPlay }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {topCharts.map((song, i) => {
                 const isOffline = offlineIds.has(song._id);
+                const isCurrent = currentTrack?._id === song._id;
                 return (
                   <motion.div
                     key={song._id || i}
                     whileHover={{ scale: 1.01 }}
-                    onClick={() => playSong(song)}
+                    onClick={() => handlePlaySong(song, topCharts)}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       gap: '16px',
                       padding: '12px',
-                      background: '#111',
+                      background: isCurrent ? '#1db95422' : '#111',
+                      border: isCurrent ? '1px solid #1db954' : '1px solid transparent',
                       borderRadius: '8px',
                       cursor: 'pointer'
                     }}
                   >
-                    <div style={{ width: '30px', color: '#888', fontWeight: 'bold' }}>{i + 1}</div>
+                    <div style={{ width: '30px', color: isCurrent ? '#1db954' : '#888', fontWeight: 'bold' }}>{i + 1}</div>
                     {song.coverImage ? (
                       <img src={`${BASE_URL}${song.coverImage}`} alt="" style={{ width: '40px', height: '40px', borderRadius: '4px', objectFit: 'cover' }} />
                     ) : (
@@ -354,7 +378,7 @@ export default function Home({ onPlay }) {
                     >
                       ⬇
                     </button>
-                    <div style={{ color: '#1db954', fontSize: '18px' }}>▶</div>
+                    <div style={{ color: '#1db954', fontSize: '18px' }}>{isCurrent && isPlaying ? '⏸' : '▶'}</div>
                   </motion.div>
                 );
               })}

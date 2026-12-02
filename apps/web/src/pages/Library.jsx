@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { usePlayer } from '../context/PlayerContext';
 import BASE_URL from '../config';
 import {
   saveCatalogCache,
@@ -10,23 +11,26 @@ import {
   fetchAndCacheSongOffline,
   removeAudioOffline,
   syncAllSongsOffline,
-  resolvePlayableUrl,
   downloadSongFile
 } from '../services/offlineStore';
 
-export default function Library({ onPlay }) {
+export default function Library() {
   const [songs, setSongs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [currentTrack, setCurrentTrack] = useState(null);
-  const [audioSrc, setAudioSrc] = useState('');
   const [offlineIds, setOfflineIds] = useState(new Set());
   const [savingId, setSavingId] = useState(null);
   const [downloadingId, setDownloadingId] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
   const [filterOfflineOnly, setFilterOfflineOnly] = useState(false);
-  const audioRef = useRef(null);
-  const objectUrlRef = useRef(null);
   const { user } = useAuth();
+  const {
+    currentTrack,
+    isPlaying,
+    playTrack,
+    togglePlay,
+    nextTrack,
+    prevTrack
+  } = usePlayer();
 
   const refreshOfflineIds = async () => {
     const ids = await getOfflineSongIds();
@@ -48,36 +52,13 @@ export default function Library({ onPlay }) {
       })
       .catch(() => setSongs(getCachedCatalog()))
       .finally(() => setLoading(false));
-
-    return () => {
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-      }
-    };
   }, []);
 
-  const playStream = async (song) => {
-    setCurrentTrack(song);
-    if (onPlay) onPlay(song);
+  const displayedSongs = filterOfflineOnly ? songs.filter(s => offlineIds.has(s._id)) : songs;
 
-    if (objectUrlRef.current) {
-      URL.revokeObjectURL(objectUrlRef.current);
-      objectUrlRef.current = null;
-    }
-
-    const resolved = await resolvePlayableUrl(song);
-    if (resolved) {
-      if (resolved.isObjectUrl) objectUrlRef.current = resolved.url;
-      setAudioSrc(resolved.url);
-      setTimeout(() => {
-        if (audioRef.current) {
-          audioRef.current.src = resolved.url;
-          audioRef.current.load();
-          audioRef.current.play().catch(err => console.log('Play error:', err));
-        }
-      }, 40);
-    }
-    refreshOfflineIds();
+  const playStream = (song) => {
+    playTrack(song, displayedSongs.length > 0 ? displayedSongs : songs);
+    setTimeout(refreshOfflineIds, 400);
   };
 
   const toggleOfflineSave = async (song) => {
@@ -111,8 +92,6 @@ export default function Library({ onPlay }) {
       setDownloadingId(null);
     }
   };
-
-  const displayedSongs = filterOfflineOnly ? songs.filter(s => offlineIds.has(s._id)) : songs;
 
   return (
     <div>
@@ -159,28 +138,29 @@ export default function Library({ onPlay }) {
       {currentTrack && (
         <div style={{
           background: '#111', padding: '20px', borderRadius: '12px',
-          marginBottom: '24px', textAlign: 'center'
+          marginBottom: '24px', textAlign: 'center', border: '1px solid #222'
         }}>
           {currentTrack.coverImage && (
-            <img src={`${BASE_URL}${currentTrack.coverImage}`} alt="" style={{ width: '200px', height: '200px', borderRadius: '12px', objectFit: 'cover', marginBottom: '12px' }} />
+            <img src={`${BASE_URL}${currentTrack.coverImage}`} alt="" style={{ width: '160px', height: '160px', borderRadius: '12px', objectFit: 'cover', marginBottom: '12px' }} />
           )}
-          <div style={{ fontSize: '18px', fontWeight: 'bold', marginBottom: '8px' }}>
+          <div style={{ fontSize: '18px', fontWeight: 'bold', marginBottom: '4px' }}>
             Now Playing: {currentTrack.title}
           </div>
-          <div style={{ color: '#1db954', marginBottom: '12px' }}>
+          <div style={{ color: '#1db954', marginBottom: '14px' }}>
             {currentTrack.artistName || 'Unknown Artist'}
           </div>
-          <audio
-            ref={audioRef}
-            src={audioSrc || `${BASE_URL}/api/music/songs/stream/${currentTrack._id}`}
-            controls
-            preload="auto"
-            style={{ width: '100%', maxWidth: '500px' }}
-            key={currentTrack._id}
-          >
-            Your browser does not support the audio element.
-          </audio>
-          <div style={{ marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '16px', marginBottom: '12px' }}>
+            <button onClick={prevTrack} style={{ padding: '8px 14px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '16px' }}>
+              ⏮ Prev
+            </button>
+            <button onClick={togglePlay} style={{ padding: '10px 22px', background: '#1db954', color: '#000', border: 'none', borderRadius: '24px', fontSize: '16px', fontWeight: 'bold' }}>
+              {isPlaying ? '⏸ Pause' : '▶ Play'}
+            </button>
+            <button onClick={() => nextTrack(false)} style={{ padding: '8px 14px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '16px' }}>
+              Next ⏭
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
             <span style={{ background: '#1db95422', color: '#1db954', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
               ▶ {currentTrack.plays} plays
             </span>
@@ -217,11 +197,12 @@ export default function Library({ onPlay }) {
         <div style={{ display: 'grid', gap: '8px' }}>
           {displayedSongs.map((song, i) => {
             const isOffline = offlineIds.has(song._id);
+            const isCurrent = currentTrack?._id === song._id;
             return (
               <div key={song._id || i} style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '16px', background: currentTrack?._id === song._id ? '#1db95422' : '#111',
-                borderRadius: '10px', border: currentTrack?._id === song._id ? '1px solid #1db954' : '1px solid transparent',
+                padding: '16px', background: isCurrent ? '#1db95422' : '#111',
+                borderRadius: '10px', border: isCurrent ? '1px solid #1db954' : '1px solid transparent',
                 gap: '12px', flexWrap: 'wrap'
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flex: 1, minWidth: '220px' }}>
@@ -234,7 +215,7 @@ export default function Library({ onPlay }) {
                     width: '44px', height: '44px', background: '#1db954', border: 'none',
                     borderRadius: '50%', color: '#000', fontSize: '18px', cursor: 'pointer', flexShrink: 0
                   }}>
-                    {currentTrack?._id === song._id ? '⏸' : '▶'}
+                    {isCurrent && isPlaying ? '⏸' : '▶'}
                   </button>
                   <div>
                     <div style={{ fontWeight: 'bold' }}>{song.title}</div>

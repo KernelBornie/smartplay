@@ -16,8 +16,11 @@ export default defineConfig({
         theme_color: '#0a0a0a',
         background_color: '#0a0a0a',
         display: 'standalone',
+        orientation: 'any',
         start_url: '/',
         scope: '/',
+        prefer_related_applications: false,
+        categories: ['music', 'entertainment', 'audio'],
         icons: [
           {
             src: '/pwa-192x192.png',
@@ -36,6 +39,15 @@ export default defineConfig({
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable'
+          }
+        ],
+        shortcuts: [
+          {
+            name: 'My Library',
+            short_name: 'Library',
+            description: 'Open your downloaded and saved songs',
+            url: '/library',
+            icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }]
           }
         ]
       },

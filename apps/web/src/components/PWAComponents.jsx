@@ -2,83 +2,321 @@ import { useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
-export function PWAInstallButton() {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+function InstallGuideModal({ onClose, isIOS, isAndroid, isInIframe, isInstallable, onNativeInstall }) {
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : '/';
 
-  if (isInstalled) return null;
-
-  if (isInstallable) {
-    return (
-      <button
-        onClick={install}
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 2500,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'rgba(0,0,0,0.78)',
+        padding: '16px'
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
         style={{
-          padding: '8px 14px',
-          background: '#1db954',
-          color: '#000',
-          border: 'none',
-          borderRadius: '20px',
-          fontWeight: 'bold',
-          fontSize: '13px',
-          cursor: 'pointer'
+          width: '100%',
+          maxWidth: '420px',
+          background: '#161616',
+          border: '1px solid #2b2b2b',
+          borderRadius: '16px',
+          padding: '24px',
+          color: '#fff',
+          boxShadow: '0 20px 48px rgba(0,0,0,0.6)'
         }}
       >
-        ⬇ Install App
-      </button>
-    );
-  }
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+          <img
+            src="/pwa-192x192.png"
+            alt="SmartPlay"
+            style={{ width: '48px', height: '48px', borderRadius: '12px', objectFit: 'cover' }}
+          />
+          <div style={{ flex: 1 }}>
+            <h3 style={{ margin: 0, fontSize: '18px' }}>Download SmartPlay App</h3>
+            <div style={{ color: '#999', fontSize: '12px', marginTop: '2px' }}>
+              Standalone app with 100% offline playback
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            aria-label="Close install dialog"
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#888',
+              fontSize: '18px',
+              cursor: 'pointer'
+            }}
+          >
+            ✕
+          </button>
+        </div>
 
-  if (isIOS) {
-    return (
-      <>
+        {isInstallable && (
+          <button
+            onClick={async () => {
+              const res = await onNativeInstall();
+              if (res?.outcome === 'accepted') onClose();
+            }}
+            style={{
+              width: '100%',
+              padding: '12px',
+              background: '#1db954',
+              color: '#000',
+              border: 'none',
+              borderRadius: '10px',
+              fontWeight: 'bold',
+              fontSize: '14px',
+              cursor: 'pointer',
+              marginBottom: '14px'
+            }}
+          >
+            ⬇ Install SmartPlay Now
+          </button>
+        )}
+
+        {isInIframe && (
+          <div
+            style={{
+              background: '#1db9541a',
+              border: '1px solid #1db95455',
+              borderRadius: '10px',
+              padding: '12px',
+              marginBottom: '14px',
+              fontSize: '13px',
+              lineHeight: 1.5,
+              color: '#e5e5e5'
+            }}
+          >
+            <div style={{ marginBottom: '10px' }}>
+              Open SmartPlay in its own browser tab so your browser can install it directly to your home screen or desktop:
+            </div>
+            <a
+              href={currentUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                display: 'block',
+                textAlign: 'center',
+                padding: '10px 14px',
+                background: '#1db954',
+                color: '#000',
+                borderRadius: '8px',
+                fontWeight: 'bold',
+                textDecoration: 'none'
+              }}
+            >
+              ↗ Open App Tab to Install
+            </a>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px', color: '#ccc', lineHeight: 1.5 }}>
+          {isIOS ? (
+            <div style={{ background: '#1f1f1f', borderRadius: '10px', padding: '12px' }}>
+              <strong style={{ color: '#fff', display: 'block', marginBottom: '4px' }}>iPhone / iPad (Safari)</strong>
+              1. Tap the <strong>Share</strong> icon in Safari's toolbar.<br />
+              2. Scroll down and tap <strong>Add to Home Screen</strong>.<br />
+              3. Tap <strong>Add</strong> to install SmartPlay.
+            </div>
+          ) : isAndroid ? (
+            <div style={{ background: '#1f1f1f', borderRadius: '10px', padding: '12px' }}>
+              <strong style={{ color: '#fff', display: 'block', marginBottom: '4px' }}>Android (Chrome / Edge)</strong>
+              1. Open the browser menu (<strong>⋮</strong>) in the top right.<br />
+              2. Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.<br />
+              3. Confirm <strong>Install</strong> to download the app icon.
+            </div>
+          ) : (
+            <div style={{ background: '#1f1f1f', borderRadius: '10px', padding: '12px' }}>
+              <strong style={{ color: '#fff', display: 'block', marginBottom: '4px' }}>Desktop & Mobile Browsers</strong>
+              • <strong>Chrome / Edge (Desktop):</strong> Click the <strong>Install</strong> icon in the address bar or Menu → <em>Save and share → Install SmartPlay</em>.<br />
+              • <strong>Android Chrome:</strong> Menu (<strong>⋮</strong>) → <em>Install app</em>.<br />
+              • <strong>iPhone / iPad Safari:</strong> Share button → <em>Add to Home Screen</em>.
+            </div>
+          )}
+        </div>
+
         <button
-          onClick={() => setShowIOSGuide(true)}
+          onClick={onClose}
           style={{
-            padding: '6px 12px',
-            background: 'transparent',
-            color: '#1db954',
-            border: '1px solid #1db954',
-            borderRadius: '20px',
+            width: '100%',
+            marginTop: '16px',
+            padding: '10px',
+            background: '#252525',
+            color: '#fff',
+            border: '1px solid #333',
+            borderRadius: '8px',
             fontWeight: 'bold',
-            fontSize: '12px',
             cursor: 'pointer'
           }}
         >
-          Install on iOS
+          Done
         </button>
+      </div>
+    </div>
+  );
+}
 
-        {showIOSGuide && (
-          <div style={{
-            position: 'fixed', inset: 0, zIndex: 2000,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            background: 'rgba(0,0,0,0.75)', padding: '16px'
-          }}>
-            <div style={{
-              width: '100%', maxWidth: '360px', background: '#181818',
-              border: '1px solid #333', borderRadius: '14px', padding: '24px', color: '#fff'
-            }}>
-              <h3 style={{ marginBottom: '12px' }}>Install SmartPlay on iOS</h3>
-              <p style={{ color: '#ccc', fontSize: '14px', lineHeight: 1.5, marginBottom: '16px' }}>
-                1. Tap the <strong>Share</strong> button in Safari.<br />
-                2. Scroll down and tap <strong>Add to Home Screen</strong>.
-              </p>
-              <button
-                onClick={() => setShowIOSGuide(false)}
-                style={{
-                  width: '100%', padding: '10px', background: '#1db954', color: '#000',
-                  border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer'
-                }}
-              >
-                Close
-              </button>
+export function PWAInstallButton() {
+  const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, install } = usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
+
+  if (isInstalled) return null;
+
+  const handleClick = async () => {
+    if (isInstallable) {
+      const result = await install();
+      if (result?.triggered) return;
+    }
+    setShowGuide(true);
+  };
+
+  return (
+    <>
+      <button
+        onClick={handleClick}
+        style={{
+          padding: '8px 14px',
+          background: isInstallable ? '#1db954' : 'transparent',
+          color: isInstallable ? '#000' : '#1db954',
+          border: '1px solid #1db954',
+          borderRadius: '20px',
+          fontWeight: 'bold',
+          fontSize: '13px',
+          cursor: 'pointer',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px'
+        }}
+      >
+        ⬇ Download App
+      </button>
+
+      {showGuide && (
+        <InstallGuideModal
+          onClose={() => setShowGuide(false)}
+          isIOS={isIOS}
+          isAndroid={isAndroid}
+          isInIframe={isInIframe}
+          isInstallable={isInstallable}
+          onNativeInstall={install}
+        />
+      )}
+    </>
+  );
+}
+
+export function PWAInstallBanner() {
+  const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, install } = usePWAInstall();
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return sessionStorage.getItem('smartplay_install_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showGuide, setShowGuide] = useState(false);
+
+  if (isInstalled || dismissed) return null;
+
+  const handleAction = async () => {
+    if (isInstallable) {
+      const result = await install();
+      if (result?.triggered) return;
+    }
+    setShowGuide(true);
+  };
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    try {
+      sessionStorage.setItem('smartplay_install_banner_dismissed', '1');
+    } catch {}
+  };
+
+  return (
+    <>
+      <div
+        style={{
+          background: 'linear-gradient(90deg, #1db95422, #151515)',
+          border: '1px solid #1db95444',
+          borderRadius: '14px',
+          padding: '14px 18px',
+          marginBottom: '20px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '14px',
+          flexWrap: 'wrap'
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <img
+            src="/pwa-192x192.png"
+            alt="SmartPlay"
+            style={{ width: '40px', height: '40px', borderRadius: '10px' }}
+          />
+          <div>
+            <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#fff' }}>
+              Get the SmartPlay App
+            </div>
+            <div style={{ fontSize: '12px', color: '#aaa' }}>
+              Install SmartPlay on your phone or computer for offline listening and lock-screen controls.
             </div>
           </div>
-        )}
-      </>
-    );
-  }
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            onClick={handleAction}
+            style={{
+              padding: '8px 16px',
+              background: '#1db954',
+              color: '#000',
+              border: 'none',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            ⬇ Install App
+          </button>
+          <button
+            onClick={handleDismiss}
+            aria-label="Dismiss install banner"
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#888',
+              cursor: 'pointer',
+              padding: '4px 8px',
+              fontSize: '14px'
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      </div>
 
-  return null;
+      {showGuide && (
+        <InstallGuideModal
+          onClose={() => setShowGuide(false)}
+          isIOS={isIOS}
+          isAndroid={isAndroid}
+          isInIframe={isInIframe}
+          isInstallable={isInstallable}
+          onNativeInstall={install}
+        />
+      )}
+    </>
+  );
 }
 
 export function OfflineIndicator() {

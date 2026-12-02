@@ -1,18 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../services/api';
-import { getCachedCatalog, resolvePlayableUrl, downloadSongFile } from '../services/offlineStore';
+import { usePlayer } from '../context/PlayerContext';
+import { getCachedCatalog, downloadSongFile } from '../services/offlineStore';
+import BASE_URL from '../config';
 
 export default function Player() {
   const { id } = useParams();
+  const {
+    currentTrack,
+    isPlaying,
+    currentTime,
+    duration,
+    playTrack,
+    togglePlay,
+    nextTrack,
+    prevTrack,
+    seek
+  } = usePlayer();
   const [song, setSong] = useState(null);
-  const [audioSrc, setAudioSrc] = useState('');
-  const objectUrlRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      let found = getCachedCatalog().find(s => s._id === id) || { _id: id, title: 'Track', artistName: '' };
+      const catalog = getCachedCatalog();
+      let found = catalog.find(s => s._id === id) || { _id: id, title: 'Track', artistName: '' };
       try {
         const res = await api.get(`/api/music/songs/${id}`);
         if (res.data?.data) found = res.data.data;
@@ -20,34 +32,61 @@ export default function Player() {
       if (cancelled) return;
       setSong(found);
 
-      const resolved = await resolvePlayableUrl(found);
-      if (!cancelled && resolved) {
-        if (resolved.isObjectUrl) objectUrlRef.current = resolved.url;
-        setAudioSrc(resolved.url);
+      if (currentTrack?._id !== found._id) {
+        playTrack(found, catalog);
       }
     })();
     return () => {
       cancelled = true;
-      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     };
   }, [id]);
 
+  const activeSong = currentTrack?._id === song?._id ? currentTrack : song;
+
   return (
     <div style={{ maxWidth: '600px', margin: '40px auto', textAlign: 'center' }}>
-      <div style={{
-        width: '200px', height: '200px', background: '#1db954',
-        borderRadius: '12px', margin: '0 auto 24px',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        fontSize: '48px'
-      }}>▶</div>
-      <h2 style={{ fontSize: '24px', marginBottom: '8px' }}>{song?.title || 'Now Playing'}</h2>
-      <p style={{ color: '#888', marginBottom: '24px' }}>{song?.artistName || `Track ID: ${id}`}</p>
-      <audio controls src={audioSrc || `/api/music/songs/stream/${id}`} style={{ width: '100%', marginBottom: '16px' }}>
-        Your browser does not support the audio element.
-      </audio>
+      {activeSong?.coverImage ? (
+        <img
+          src={`${BASE_URL}${activeSong.coverImage}`}
+          alt=""
+          style={{ width: '220px', height: '220px', borderRadius: '14px', objectFit: 'cover', margin: '0 auto 24px', display: 'block' }}
+        />
+      ) : (
+        <div style={{
+          width: '200px', height: '200px', background: '#1db954',
+          borderRadius: '12px', margin: '0 auto 24px',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          fontSize: '48px'
+        }}>🎵</div>
+      )}
+      <h2 style={{ fontSize: '26px', marginBottom: '8px' }}>{activeSong?.title || 'Now Playing'}</h2>
+      <p style={{ color: '#888', marginBottom: '20px' }}>{activeSong?.artistName || `Track ID: ${id}`}</p>
+
+      <input
+        type="range"
+        min={0}
+        max={duration || 0}
+        step={0.5}
+        value={Math.min(currentTime, duration || 0)}
+        onChange={(e) => seek(parseFloat(e.target.value))}
+        style={{ width: '100%', accentColor: '#1db954', marginBottom: '16px', padding: 0, border: 'none' }}
+      />
+
+      <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', alignItems: 'center', marginBottom: '24px' }}>
+        <button onClick={prevTrack} style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '18px' }}>
+          ⏮
+        </button>
+        <button onClick={togglePlay} style={{ padding: '14px 28px', background: '#1db954', color: '#000', border: 'none', borderRadius: '30px', fontSize: '18px', fontWeight: 'bold' }}>
+          {isPlaying ? '⏸ Pause' : '▶ Play'}
+        </button>
+        <button onClick={() => nextTrack(false)} style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '18px' }}>
+          ⏭
+        </button>
+      </div>
+
       <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', alignItems: 'center' }}>
         <button
-          onClick={() => song && downloadSongFile(song)}
+          onClick={() => activeSong && downloadSongFile(activeSong)}
           style={{ padding: '10px 18px', background: '#3498db', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 'bold' }}
         >
           ⬇ Download
