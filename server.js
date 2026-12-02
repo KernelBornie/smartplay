@@ -1,23 +1,49 @@
 require('dotenv').config();
 
+const path = require('path');
+const fs = require('fs');
 const express = require('express');
-const { connectDB, logger, gracefulShutdown } = require('./packages/shared');
+const { connectDB, logger } = require('./packages/shared');
 
 const app = express();
 
-connectDB().then((conn) => {
-  if (conn) {
-    logger.info('Database connection established from server.js');
-  }
-}).catch(err => {
-  logger.warn('MongoDB unavailable from server.js — using in-memory fallback', { error: err.message });
+// Connect to MongoDB if configured (fails fast to in-memory store if offline)
+connectDB().catch(err => {
+  logger.warn('MongoDB unavailable — continuing with in-memory store', { error: err.message });
 });
 
+// Mount API Gateway (handles /auth, /admin, /api/*, /uploads, /health)
 const gatewayApp = require('./services/api-gateway/src/index');
 app.use(gatewayApp);
 
-const PORT = parseInt(process.env.PORT, 10) || 3000;
-const server = app.listen(PORT, '0.0.0.0', () => {
+// Serve built React frontend (apps/web/dist)
+const webDistDir = path.resolve(__dirname, 'apps/web/dist');
+if (fs.existsSync(webDistDir)) {
+  app.use(express.static(webDistDir));
+  app.get('*', (req, res, next) => {
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/auth/') ||
+      req.path.startsWith('/admin/') ||
+      req.path.startsWith('/uploads/') ||
+      req.path.startsWith('/stream/') ||
+      req.path === '/health'
+    ) {
+      return next();
+    }
+    res.sendFile(path.join(webDistDir, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => {
+    res.status(200).json({
+      status: 'OK',
+      message: 'SmartPlay API Gateway is running! Run `npm run build` to build the frontend.',
+      timestamp: new Date().toISOString()
+    });
+  });
+}
+
+const PORT = 3000;
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`SmartPlay running on http://0.0.0.0:${PORT}`);
 });
-gracefulShutdown(server, { timeout: 15000 });

@@ -1,12 +1,13 @@
-const REQUIRED_VARS = ['MONGODB_URI', 'MONGODB_DB', 'JWT_SECRET'];
-
 function validateEnv() {
   if (!process.env.JWT_SECRET) {
     process.env.JWT_SECRET = 'dev-secret';
+    console.warn('[AI Studio] JWT_SECRET not set — using development fallback secret');
   }
-  const missing = REQUIRED_VARS.filter(v => !process.env[v]);
-  if (missing.length > 0) {
-    console.warn(`[SmartPlay] Missing env vars (${missing.join(', ')}) — using local defaults / in-memory fallback.`);
+  if (!process.env.MONGODB_DB) {
+    process.env.MONGODB_DB = 'smartplay';
+  }
+  if (!process.env.MONGODB_URI) {
+    console.warn('[AI Studio] MONGODB_URI not set — running with in-memory data store');
   }
 }
 

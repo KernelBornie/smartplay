@@ -13,8 +13,7 @@ export default function Player() {
       }}>▶</div>
       <h2 style={{ fontSize: '24px', marginBottom: '8px' }}>Now Playing</h2>
       <p style={{ color: '#888', marginBottom: '24px' }}>Track ID: {id}</p>
-      <audio controls style={{ width: '100%', marginBottom: '24px' }}>
-        <source src={`/api/music/songs/stream/${id}`} type="audio/mpeg" />
+      <audio controls src={`/api/music/songs/stream/${id}`} style={{ width: '100%', marginBottom: '24px' }}>
         Your browser does not support the audio element.
       </audio>
       <Link to="/library" style={{ color: '#1db954' }}>← Back to Library</Link>

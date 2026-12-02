@@ -4,18 +4,16 @@ const fs = require('fs');
 const { constants, AppError } = require('@smartplay/shared');
 const { UPLOAD_LIMITS } = constants;
 
-const uploadsRoot = path.resolve(__dirname, '../../../../uploads');
-const coversDir = path.resolve(uploadsRoot, 'covers');
-if (!fs.existsSync(uploadsRoot)) fs.mkdirSync(uploadsRoot, { recursive: true });
-if (!fs.existsSync(coversDir)) fs.mkdirSync(coversDir, { recursive: true });
+const uploadsDir = path.resolve(__dirname, '../../../../uploads');
+const coversDir = path.resolve(__dirname, '../../../../uploads/covers');
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    if (file.fieldname === 'cover') {
-      cb(null, coversDir);
-    } else {
-      cb(null, uploadsRoot);
+    const dest = file.fieldname === 'cover' ? coversDir : uploadsDir;
+    if (!fs.existsSync(dest)) {
+      fs.mkdirSync(dest, { recursive: true });
     }
+    cb(null, dest);
   },
   filename: (req, file, cb) => {
     const uniqueName = `${Date.now()}-${Math.round(Math.random() * 1E9)}${path.extname(file.originalname)}`;
@@ -44,7 +42,7 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB max total
+  limits: { fileSize: 50 * 1024 * 1024 }
 });
 
 const uploadBoth = upload.fields([

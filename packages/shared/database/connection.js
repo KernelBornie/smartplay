@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const logger = require('../logger');
 
-mongoose.set('bufferCommands', false);
+mongoose.set('bufferCommands', false); // Fail fast, don't hang when offline
 
 let connection = null;
 
@@ -10,7 +10,7 @@ async function connectDB(options = {}) {
   const dbName = options.dbName || process.env.MONGODB_DB || 'smartplay';
 
   if (!uri) {
-    logger.warn('No MONGODB_URI configured — running with in-memory fallback');
+    logger.warn('MONGODB_URI not configured — skipping MongoDB connection (in-memory store active)');
     return null;
   }
 
@@ -46,21 +46,20 @@ async function connectDB(options = {}) {
 
     return connection;
   } catch (err) {
-    logger.warn('MongoDB not connected — running with in-memory fallback', { error: err.message });
-    connection = null;
+    logger.warn('MongoDB not connected — falling back to in-memory store', { error: err.message });
     return null;
   }
 }
 
-function isDBConnected() {
-  return mongoose.connection.readyState === 1;
-}
-
 function getConnection() {
   if (!connection || mongoose.connection.readyState !== 1) {
-    throw new Error('Database not connected. Call connectDB() first.');
+    return null;
   }
   return connection;
+}
+
+function isDBConnected() {
+  return mongoose.connection.readyState === 1;
 }
 
 async function disconnectDB() {
@@ -70,4 +69,4 @@ async function disconnectDB() {
   }
 }
 
-module.exports = { connectDB, getConnection, disconnectDB, isDBConnected };
+module.exports = { connectDB, getConnection, isDBConnected, disconnectDB };

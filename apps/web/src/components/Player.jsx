@@ -58,12 +58,11 @@ export default function Player({ currentTrack, onClose }) {
 
       <audio
         ref={audioRef}
+        src={`/api/music/songs/stream/${currentTrack._id}`}
         preload="auto"
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
-      >
-        <source src={`/api/music/songs/stream/${currentTrack._id}`} type="audio/mpeg" />
-      </audio>
+      />
     </div>
   );
 }

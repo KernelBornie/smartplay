@@ -2,17 +2,17 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
-const { AppError, logger, isDBConnected, memoryStore } = require('@smartplay/shared');
+const { AppError, logger, isDBConnected } = require('@smartplay/shared');
 const upload = require('../middleware/upload');
 const Song = require('../../../../database/models/Song');
 const StreamLog = require('../../../../database/models/StreamLog');
 const User = require('../../../../database/models/User');
+const mockStore = require('../../../../database/mockStore');
 const jwt = require('jsonwebtoken');
 
 const STREAM_RATE = 0.004;
 const DOWNLOAD_RATE = 0.50;
 
-// CORS preflight for stream/download routes
 router.options('/stream/:id', (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -38,15 +38,14 @@ function authMiddleware(req, res, next) {
 
 router.use(authMiddleware);
 
-// ─── SPECIFIC ROUTES (must be before /:id) ──────────────────
-
 // GET /songs/trending
 router.get('/trending', async (req, res, next) => {
   try {
-    const limit = parseInt(req.query.limit) || 10;
+    const limit = parseInt(req.query.limit, 10) || 10;
     if (!isDBConnected()) {
-      const songs = [...memoryStore.songs]
+      const songs = mockStore.songs
         .filter(s => s.status === 'approved')
+        .slice()
         .sort((a, b) => (b.plays - a.plays) || (new Date(b.createdAt) - new Date(a.createdAt)))
         .slice(0, limit);
       return res.json({ success: true, data: songs });
@@ -67,8 +66,8 @@ router.get('/search', async (req, res, next) => {
     if (!q) return res.json({ success: true, data: [] });
     const regex = new RegExp(q, 'i');
     if (!isDBConnected()) {
-      const songs = memoryStore.songs
-        .filter(s => s.status === 'approved' && (regex.test(s.title) || regex.test(s.artistName) || regex.test(s.genre)))
+      const songs = mockStore.songs
+        .filter(s => s.status === 'approved' && (regex.test(s.title) || regex.test(s.artistName || '') || regex.test(s.genre || '')))
         .slice(0, 20);
       return res.json({ success: true, data: songs });
     }
@@ -90,8 +89,9 @@ router.get('/search', async (req, res, next) => {
 router.get('/charts', async (req, res, next) => {
   try {
     if (!isDBConnected()) {
-      const songs = [...memoryStore.songs]
+      const songs = mockStore.songs
         .filter(s => s.status === 'approved')
+        .slice()
         .sort((a, b) => b.plays - a.plays)
         .slice(0, 50);
       return res.json({ success: true, data: songs });
@@ -110,21 +110,27 @@ router.get('/stream/:id', async (req, res, next) => {
   try {
     let song;
     if (!isDBConnected()) {
-      song = memoryStore.songs.find(s => s._id === req.params.id && s.status === 'approved');
-      if (!song) throw AppError.notFound('Song not found');
+      song = mockStore.findSongById(req.params.id);
+      if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
     } else {
       song = await Song.findById(req.params.id);
       if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
     }
 
-    const filePath = path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''));
-    if (!fs.existsSync(filePath)) throw AppError.notFound('Audio file not found');
+    const filePath = song.fileUrl
+      ? path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''))
+      : '';
+    const hasFile = Boolean(filePath && fs.existsSync(filePath));
+
+    if (!hasFile && isDBConnected()) {
+      throw AppError.notFound('Audio file not found');
+    }
 
     if (!isDBConnected()) {
       song.plays += 1;
       song.revenue = Number((song.revenue + STREAM_RATE).toFixed(4));
-      memoryStore.streamLogs.push({
-        _id: memoryStore.genId(),
+      mockStore.streamLogs.push({
+        _id: mockStore.genId(),
         user: req.user?.id || null,
         song: song._id,
         artist: song.artist,
@@ -133,10 +139,10 @@ router.get('/stream/:id', async (req, res, next) => {
         ip: req.ip,
         createdAt: new Date()
       });
-      const artistUser = memoryStore.users.find(u => u._id === song.artist);
-      if (artistUser) {
-        artistUser.totalStreams += 1;
-        artistUser.totalEarnings = Number((artistUser.totalEarnings + STREAM_RATE).toFixed(4));
+      const artist = mockStore.users.find(u => u._id === song.artist);
+      if (artist) {
+        artist.totalStreams += 1;
+        artist.totalEarnings = Number((artist.totalEarnings + STREAM_RATE).toFixed(4));
       }
     } else {
       song.plays += 1;
@@ -157,31 +163,51 @@ router.get('/stream/:id', async (req, res, next) => {
       });
     }
 
-    const stat = fs.statSync(filePath);
-    const fileSize = stat.size;
-    const range = req.headers.range;
-
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-cache');
 
-    if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-      const chunksize = (end - start) + 1;
-      const file = fs.createReadStream(filePath, { start, end });
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-        'Content-Length': chunksize
-      });
-      file.pipe(res);
+    if (hasFile) {
+      const stat = fs.statSync(filePath);
+      const fileSize = stat.size;
+      const range = req.headers.range;
+      res.setHeader('Content-Type', 'audio/mpeg');
+
+      if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        const chunksize = (end - start) + 1;
+        const file = fs.createReadStream(filePath, { start, end });
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Content-Length': chunksize
+        });
+        file.pipe(res);
+      } else {
+        res.writeHead(200, { 'Content-Length': fileSize });
+        fs.createReadStream(filePath).pipe(res);
+      }
     } else {
-      res.writeHead(200, {
-        'Content-Length': fileSize
-      });
-      fs.createReadStream(filePath).pipe(res);
+      const audioBuf = mockStore.getDemoAudioBuffer(song);
+      const fileSize = audioBuf.length;
+      const range = req.headers.range;
+      res.setHeader('Content-Type', 'audio/wav');
+
+      if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? Math.min(parseInt(parts[1], 10), fileSize - 1) : fileSize - 1;
+        const chunk = audioBuf.subarray(start, end + 1);
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Content-Length': chunk.length
+        });
+        res.end(chunk);
+      } else {
+        res.writeHead(200, { 'Content-Length': fileSize });
+        res.end(audioBuf);
+      }
     }
   } catch (err) {
     next(err);
@@ -193,21 +219,27 @@ router.get('/download/:id', async (req, res, next) => {
   try {
     let song;
     if (!isDBConnected()) {
-      song = memoryStore.songs.find(s => s._id === req.params.id && s.status === 'approved');
-      if (!song) throw AppError.notFound('Song not found');
+      song = mockStore.findSongById(req.params.id);
+      if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
     } else {
       song = await Song.findById(req.params.id);
       if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
     }
 
-    const filePath = path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''));
-    if (!fs.existsSync(filePath)) throw AppError.notFound('Audio file not found');
+    const filePath = song.fileUrl
+      ? path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''))
+      : '';
+    const hasFile = Boolean(filePath && fs.existsSync(filePath));
+
+    if (!hasFile && isDBConnected()) {
+      throw AppError.notFound('Audio file not found');
+    }
 
     if (!isDBConnected()) {
       song.downloads += 1;
       song.revenue = Number((song.revenue + DOWNLOAD_RATE).toFixed(4));
-      memoryStore.streamLogs.push({
-        _id: memoryStore.genId(),
+      mockStore.streamLogs.push({
+        _id: mockStore.genId(),
         user: req.user?.id || null,
         song: song._id,
         artist: song.artist,
@@ -216,10 +248,10 @@ router.get('/download/:id', async (req, res, next) => {
         ip: req.ip,
         createdAt: new Date()
       });
-      const artistUser = memoryStore.users.find(u => u._id === song.artist);
-      if (artistUser) {
-        artistUser.totalDownloads += 1;
-        artistUser.totalEarnings = Number((artistUser.totalEarnings + DOWNLOAD_RATE).toFixed(4));
+      const artist = mockStore.users.find(u => u._id === song.artist);
+      if (artist) {
+        artist.totalDownloads += 1;
+        artist.totalEarnings = Number((artist.totalEarnings + DOWNLOAD_RATE).toFixed(4));
       }
     } else {
       song.downloads += 1;
@@ -240,33 +272,40 @@ router.get('/download/:id', async (req, res, next) => {
       });
     }
 
-    res.download(filePath, `${song.title}.mp3`);
+    if (hasFile) {
+      res.download(filePath, `${song.title}.mp3`);
+    } else {
+      const audioBuf = mockStore.getDemoAudioBuffer(song);
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Content-Disposition', `attachment; filename="${song.title}.wav"`);
+      res.setHeader('Content-Length', audioBuf.length);
+      res.send(audioBuf);
+    }
   } catch (err) {
     next(err);
   }
 });
 
-// ─── GENERAL ROUTES ──────────────────────────────
-
 // GET /songs — list approved songs
 router.get('/', async (req, res, next) => {
   try {
     const { page = 1, limit = 20, genre, search } = req.query;
+    const p = parseInt(page, 10) || 1;
+    const l = parseInt(limit, 10) || 20;
 
     if (!isDBConnected()) {
-      let filtered = memoryStore.songs.filter(s => s.status === 'approved');
-      if (genre) filtered = filtered.filter(s => s.genre === genre);
+      let filtered = mockStore.songs.filter(s => s.status === 'approved');
+      if (genre) filtered = filtered.filter(s => (s.genre || '').toLowerCase() === genre.toLowerCase());
       if (search) {
-        const rx = new RegExp(search, 'i');
-        filtered = filtered.filter(s => rx.test(s.title));
+        const regex = new RegExp(search, 'i');
+        filtered = filtered.filter(s => regex.test(s.title));
       }
-      filtered = [...filtered].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-      const start = (parseInt(page) - 1) * parseInt(limit);
-      const paged = filtered.slice(start, start + parseInt(limit));
+      filtered = filtered.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      const paged = filtered.slice((p - 1) * l, p * l);
       return res.json({
         success: true,
         data: paged,
-        pagination: { page: parseInt(page), limit: parseInt(limit), total: filtered.length },
+        pagination: { page: p, limit: l, total: filtered.length },
         requestId: req.requestId
       });
     }
@@ -276,14 +315,14 @@ router.get('/', async (req, res, next) => {
     if (search) query.title = { $regex: search, $options: 'i' };
 
     const [songs, total] = await Promise.all([
-      Song.find(query).populate('artist', 'username').sort({ createdAt: -1 }).skip((page - 1) * limit).limit(parseInt(limit)),
+      Song.find(query).populate('artist', 'username').sort({ createdAt: -1 }).skip((p - 1) * l).limit(l),
       Song.countDocuments(query)
     ]);
 
     res.json({
       success: true,
       data: songs,
-      pagination: { page: parseInt(page), limit: parseInt(limit), total },
+      pagination: { page: p, limit: l, total },
       requestId: req.requestId
     });
   } catch (err) {
@@ -291,17 +330,18 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// GET /songs/:id (must be last among GET routes)
+// GET /songs/:id
 router.get('/:id', async (req, res, next) => {
   try {
     if (!isDBConnected()) {
-      const song = memoryStore.songs.find(s => s._id === req.params.id);
+      const song = mockStore.findSongById(req.params.id);
       if (!song) throw AppError.notFound('Song not found');
       if (song.status !== 'approved' && (!req.user || req.user.role !== 'admin')) {
         throw AppError.notFound('Song not found');
       }
       return res.json({ success: true, data: song, requestId: req.requestId });
     }
+
     const song = await Song.findById(req.params.id).populate('artist', 'username email');
     if (!song) throw AppError.notFound('Song not found');
     if (song.status !== 'approved' && (!req.user || req.user.role !== 'admin')) {
@@ -328,10 +368,10 @@ router.post('/upload', upload, async (req, res, next) => {
     const coverImage = coverFile ? `/uploads/covers/${coverFile.filename}` : (req.body.coverUrl || '');
 
     if (!isDBConnected()) {
-      const memUser = memoryStore.users.find(u => u._id === req.user.id);
-      const artistName = memUser ? memUser.username : 'Unknown Artist';
+      const dbUser = mockStore.users.find(u => u._id === req.user.id);
+      const artistName = dbUser ? dbUser.username : 'Unknown Artist';
       const song = {
-        _id: memoryStore.genId(),
+        _id: mockStore.genId(),
         title,
         artist: req.user.id,
         artistName,
@@ -348,7 +388,8 @@ router.post('/upload', upload, async (req, res, next) => {
         duration: req.body.duration || 0,
         createdAt: new Date()
       };
-      memoryStore.songs.unshift(song);
+      mockStore.songs.push(song);
+      logger.info('Song uploaded (in-memory)', { requestId: req.requestId, songId: song._id, userId: req.user.id });
       return res.status(201).json({
         success: true,
         message: 'Song uploaded and pending approval',

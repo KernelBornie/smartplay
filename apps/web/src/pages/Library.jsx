@@ -56,12 +56,12 @@ export default function Library({ onPlay }) {
           </div>
           <audio
             ref={audioRef}
+            src={`${BASE_URL}/api/music/songs/stream/${currentTrack._id}`}
             controls
             preload="auto"
             style={{ width: '100%', maxWidth: '500px' }}
             key={currentTrack._id}
           >
-            <source src={`${BASE_URL}/api/music/songs/stream/${currentTrack._id}`} type="audio/mpeg" />
             Your browser does not support the audio element.
           </audio>
           <div style={{ marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'center' }}>

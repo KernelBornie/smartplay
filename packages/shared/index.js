@@ -1,6 +1,5 @@
 const logger = require('./logger');
-const { connectDB, getConnection, disconnectDB, isDBConnected } = require('./database/connection');
-const memoryStore = require('./database/memoryStore');
+const { connectDB, getConnection, isDBConnected, disconnectDB } = require('./database/connection');
 const constants = require('./database/constants');
 const AppError = require('./errors/AppError');
 const errorHandler = require('./middleware/errorHandler');
@@ -12,9 +11,8 @@ module.exports = {
   logger,
   connectDB,
   getConnection,
-  disconnectDB,
   isDBConnected,
-  memoryStore,
+  disconnectDB,
   constants,
   AppError,
   errorHandler,

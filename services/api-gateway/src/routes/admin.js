@@ -1,9 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const { AppError, logger, isDBConnected, memoryStore } = require('@smartplay/shared');
+const { AppError, logger, isDBConnected } = require('@smartplay/shared');
 const Song = require('../../../../database/models/Song');
 const User = require('../../../../database/models/User');
 const StreamLog = require('../../../../database/models/StreamLog');
+const mockStore = require('../../../../database/mockStore');
 const jwt = require('jsonwebtoken');
 
 function adminAuth(req, res, next) {
@@ -27,10 +28,10 @@ router.post('/promote-me', async (req, res, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
 
     if (!isDBConnected()) {
-      const user = memoryStore.users.find(u => u._id === decoded.id);
+      const user = mockStore.users.find(u => u._id === decoded.id);
       if (!user) throw AppError.notFound('User not found');
       user.role = 'admin';
-      return res.json({ success: true, message: 'You are now an admin', data: memoryStore.hydrateUser(user) });
+      return res.json({ success: true, message: 'You are now an admin', data: mockStore.sanitizeUser(user) });
     }
 
     const user = await User.findById(decoded.id);
@@ -46,7 +47,6 @@ router.post('/promote-me', async (req, res, next) => {
   }
 });
 
-// Role-based dashboard
 router.get('/dashboard', async (req, res, next) => {
   try {
     const token = req.headers.authorization?.replace('Bearer ', '');
@@ -54,44 +54,69 @@ router.get('/dashboard', async (req, res, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
 
     if (!isDBConnected()) {
-      const rawUser = memoryStore.users.find(u => u._id === decoded.id);
+      const rawUser = mockStore.users.find(u => u._id === decoded.id);
       if (!rawUser) throw AppError.notFound('User not found');
-      const user = memoryStore.hydrateUser(rawUser);
+      const user = mockStore.sanitizeUser(rawUser, true);
       const dashboardData = { user };
 
       if (user.role === 'listener') {
-        const recentStreams = memoryStore.streamLogs
+        dashboardData.recentStreams = mockStore.streamLogs
           .filter(l => l.user === user._id)
-          .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-          .slice(0, 10)
-          .map(l => ({ ...l, song: memoryStore.songs.find(s => s._id === l.song) || null }));
-        dashboardData.recentStreams = recentStreams;
+          .slice(-10)
+          .reverse()
+          .map(l => ({
+            ...l,
+            song: mockStore.songs.find(s => s._id === l.song) || null
+          }));
         dashboardData.plan = user.plan;
       } else if (user.role === 'artist') {
-        const mySongs = memoryStore.songs.filter(s => s.artist === user._id);
+        const mySongs = mockStore.songs.filter(s => s.artist === user._id);
         dashboardData.mySongs = mySongs;
-        dashboardData.totalPlays = mySongs.reduce((sum, s) => sum + (s.plays || 0), 0);
+        dashboardData.totalPlays = mySongs.reduce((acc, s) => acc + (s.plays || 0), 0);
         dashboardData.totalEarnings = user.totalEarnings || 0;
         dashboardData.pendingSongs = mySongs.filter(s => s.status === 'pending').length;
       } else if (user.role === 'admin') {
-        const approvedSongs = memoryStore.songs.filter(s => s.status === 'approved').length;
-        const pendingSongs = memoryStore.songs.filter(s => s.status === 'pending').length;
-        const totalStreams = memoryStore.streamLogs.filter(l => l.type === 'stream').length;
-        const totalDownloads = memoryStore.streamLogs.filter(l => l.type === 'download').length;
-        const totalRevenue = memoryStore.songs.reduce((sum, s) => sum + (s.revenue || 0), 0);
+        const approvedSongs = mockStore.songs.filter(s => s.status === 'approved').length;
+        const pendingSongs = mockStore.songs.filter(s => s.status === 'pending').length;
+        const totalStreams = mockStore.songs.reduce((acc, s) => acc + (s.plays || 0), 0);
+        const totalDownloads = mockStore.songs.reduce((acc, s) => acc + (s.downloads || 0), 0);
+        const totalRevenue = mockStore.songs.reduce((acc, s) => acc + (s.revenue || 0), 0);
+
+        const artistMap = new Map();
+        mockStore.songs.forEach(s => {
+          const name = s.artistName || 'Unknown Artist';
+          artistMap.set(name, (artistMap.get(name) || 0) + (s.plays || 0));
+        });
+        const topArtists = Array.from(artistMap.entries())
+          .map(([artistName, streams]) => ({ artistName, streams }))
+          .sort((a, b) => b.streams - a.streams)
+          .slice(0, 5);
+
+        const genreMap = new Map();
+        mockStore.songs.filter(s => s.status === 'approved').forEach(s => {
+          const g = s.genre || 'other';
+          const prev = genreMap.get(g) || { _id: g, count: 0, totalPlays: 0 };
+          prev.count += 1;
+          prev.totalPlays += (s.plays || 0);
+          genreMap.set(g, prev);
+        });
 
         dashboardData.stats = {
-          totalUsers: memoryStore.users.length,
+          totalUsers: mockStore.users.length,
           approvedSongs,
           pendingSongs,
           totalStreams,
           totalDownloads,
           totalRevenue
         };
-        dashboardData.topArtists = [];
-        dashboardData.genreStats = [];
-        dashboardData.recentActivity = memoryStore.streamLogs.slice(0, 20);
-        dashboardData.allUsers = memoryStore.users.map(memoryStore.hydrateUser);
+        dashboardData.topArtists = topArtists;
+        dashboardData.genreStats = Array.from(genreMap.values()).sort((a, b) => b.count - a.count).slice(0, 5);
+        dashboardData.recentActivity = mockStore.streamLogs.slice(-20).reverse().map(l => ({
+          ...l,
+          song: mockStore.songs.find(s => s._id === l.song) || null,
+          user: mockStore.users.find(u => u._id === l.user) ? { username: mockStore.users.find(u => u._id === l.user).username } : null
+        }));
+        dashboardData.allUsers = mockStore.users.map(u => mockStore.sanitizeUser(u));
       }
 
       return res.json({ success: true, data: dashboardData, requestId: req.requestId });
@@ -176,7 +201,6 @@ router.get('/dashboard', async (req, res, next) => {
   }
 });
 
-// Admin: edit user
 router.put('/users/:id', adminAuth, async (req, res, next) => {
   try {
     const updates = {};
@@ -184,10 +208,10 @@ router.put('/users/:id', adminAuth, async (req, res, next) => {
     allowed.forEach(f => { if (req.body[f] !== undefined) updates[f] = req.body[f]; });
 
     if (!isDBConnected()) {
-      const user = memoryStore.users.find(u => u._id === req.params.id);
+      const user = mockStore.users.find(u => u._id === req.params.id);
       if (!user) throw AppError.notFound('User not found');
       Object.assign(user, updates);
-      return res.json({ success: true, data: memoryStore.hydrateUser(user), requestId: req.requestId });
+      return res.json({ success: true, data: mockStore.sanitizeUser(user), requestId: req.requestId });
     }
 
     const user = await User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-password');
@@ -199,14 +223,13 @@ router.put('/users/:id', adminAuth, async (req, res, next) => {
   }
 });
 
-// Admin: freeze/unfreeze user
 router.post('/users/:id/freeze', adminAuth, async (req, res, next) => {
   try {
     if (!isDBConnected()) {
-      const user = memoryStore.users.find(u => u._id === req.params.id);
+      const user = mockStore.users.find(u => u._id === req.params.id);
       if (!user) throw AppError.notFound('User not found');
       user.frozen = !user.frozen;
-      return res.json({ success: true, data: memoryStore.hydrateUser(user), requestId: req.requestId });
+      return res.json({ success: true, data: mockStore.sanitizeUser(user), requestId: req.requestId });
     }
 
     const user = await User.findById(req.params.id);
@@ -220,17 +243,16 @@ router.post('/users/:id/freeze', adminAuth, async (req, res, next) => {
   }
 });
 
-// Stats (quick view)
 router.get('/stats', async (req, res, next) => {
   try {
     if (!isDBConnected()) {
       return res.json({
         success: true,
         data: {
-          totalUsers: memoryStore.users.length,
-          totalSongs: memoryStore.songs.filter(s => s.status === 'approved').length,
-          totalPlays: memoryStore.streamLogs.length,
-          pendingSongs: memoryStore.songs.filter(s => s.status === 'pending').length
+          totalUsers: mockStore.users.length,
+          totalSongs: mockStore.songs.filter(s => s.status === 'approved').length,
+          totalPlays: mockStore.streamLogs.length,
+          pendingSongs: mockStore.songs.filter(s => s.status === 'pending').length
         },
         requestId: req.requestId
       });
@@ -251,7 +273,7 @@ router.get('/stats', async (req, res, next) => {
 router.get('/users', adminAuth, async (req, res, next) => {
   try {
     if (!isDBConnected()) {
-      return res.json({ success: true, data: memoryStore.users.map(memoryStore.hydrateUser), requestId: req.requestId });
+      return res.json({ success: true, data: mockStore.users.map(u => mockStore.sanitizeUser(u)), requestId: req.requestId });
     }
     const users = await User.find().select('-password').sort({ createdAt: -1 });
     res.json({ success: true, data: users, requestId: req.requestId });
@@ -264,7 +286,7 @@ router.get('/songs', adminAuth, async (req, res, next) => {
   try {
     const { status } = req.query;
     if (!isDBConnected()) {
-      const songs = status ? memoryStore.songs.filter(s => s.status === status) : memoryStore.songs;
+      const songs = status ? mockStore.songs.filter(s => s.status === status) : mockStore.songs;
       return res.json({ success: true, data: songs, requestId: req.requestId });
     }
     const query = status ? { status } : {};
@@ -279,7 +301,7 @@ router.post('/approve-song', adminAuth, async (req, res, next) => {
   try {
     const { songId } = req.body;
     if (!isDBConnected()) {
-      const song = memoryStore.songs.find(s => s._id === songId);
+      const song = mockStore.songs.find(s => s._id === songId);
       if (!song) throw AppError.notFound('Song not found');
       song.status = 'approved';
       return res.json({ success: true, data: song, requestId: req.requestId });
@@ -295,7 +317,7 @@ router.post('/reject-song', adminAuth, async (req, res, next) => {
   try {
     const { songId } = req.body;
     if (!isDBConnected()) {
-      const song = memoryStore.songs.find(s => s._id === songId);
+      const song = mockStore.songs.find(s => s._id === songId);
       if (!song) throw AppError.notFound('Song not found');
       song.status = 'rejected';
       return res.json({ success: true, data: song, requestId: req.requestId });
@@ -310,9 +332,9 @@ router.post('/reject-song', adminAuth, async (req, res, next) => {
 router.delete('/songs/:id', adminAuth, async (req, res, next) => {
   try {
     if (!isDBConnected()) {
-      const idx = memoryStore.songs.findIndex(s => s._id === req.params.id);
+      const idx = mockStore.songs.findIndex(s => s._id === req.params.id);
       if (idx === -1) throw AppError.notFound('Song not found');
-      memoryStore.songs.splice(idx, 1);
+      mockStore.songs.splice(idx, 1);
       return res.json({ success: true, message: 'Song deleted', requestId: req.requestId });
     }
     const song = await Song.findByIdAndDelete(req.params.id);
