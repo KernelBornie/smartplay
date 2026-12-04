@@ -86,6 +86,21 @@ export default defineConfig({
                 statuses: [0, 200, 206]
               }
             }
+          },
+          {
+            urlPattern: ({ url }) => url.pathname.startsWith('/uploads/'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'smartplay-uploads-cache',
+              rangeRequests: true,
+              expiration: {
+                maxEntries: 60,
+                maxAgeSeconds: 60 * 60 * 24 * 90
+              },
+              cacheableResponse: {
+                statuses: [0, 200, 206]
+              }
+            }
           }
         ]
       },

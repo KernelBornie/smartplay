@@ -340,7 +340,7 @@ export async function syncAllSongsOffline(songs, onProgress) {
 }
 
 // Synthesize a small valid WAV blob in browser if user plays an un-cached track while completely offline
-function synthesizeFallbackWavBlob(song) {
+export function synthesizeFallbackWavBlob(song) {
   const sampleRate = 22050;
   const durationSec = 8;
   const numSamples = sampleRate * durationSec;
@@ -381,8 +381,9 @@ export async function resolvePlayableUrl(song) {
     return { url: URL.createObjectURL(cached.blob), isObjectUrl: true, offlineReady: true };
   }
 
-  if (song.isLocal || String(song._id).startsWith('local_')) {
-    return null;
+  if (song.isLocal || String(song._id).startsWith('local_') || String(song._id).startsWith('off_')) {
+    const wavBlob = synthesizeFallbackWavBlob(song);
+    return { url: URL.createObjectURL(wavBlob), isObjectUrl: true, offlineReady: false };
   }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -391,7 +392,13 @@ export async function resolvePlayableUrl(song) {
   }
 
   // Online: stream directly and cache in background for future offline playback
-  const streamUrl = `${BASE_URL}/api/music/songs/stream/${song._id}`;
+  let streamUrl = `${BASE_URL}/api/music/songs/stream/${song._id}`;
+  if (song.status === 'pending') {
+    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+    if (token && !token.startsWith('offline.')) {
+      streamUrl += `?token=${encodeURIComponent(token)}`;
+    }
+  }
   fetchAndCacheSongOffline(song).catch(() => {});
   return { url: streamUrl, isObjectUrl: false, offlineReady: false };
 }
@@ -428,6 +435,9 @@ export async function downloadSongFile(song) {
 
   const cached = await getOfflineAudioRecord(song._id);
   if (cached && cached.blob) {
+    if (typeof window !== 'undefined' && !navigator.onLine) {
+      window.dispatchEvent(new CustomEvent('smartplay:offline-activity', { detail: { songId: song._id, type: 'download' } }));
+    }
     triggerBlobDownload(cached.blob, cached.mimeType);
     return;
   }
@@ -437,15 +447,24 @@ export async function downloadSongFile(song) {
   }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    window.dispatchEvent(new CustomEvent('smartplay:offline-activity', { detail: { songId: song._id, type: 'download' } }));
     const wavBlob = synthesizeFallbackWavBlob(song);
     triggerBlobDownload(wavBlob, 'audio/wav');
     return;
   }
 
-  // Fetch via download endpoint (increments download count & earnings on server) and save blob offline too
-  const res = await fetch(`${BASE_URL}/api/music/songs/download/${song._id}`);
-  if (!res.ok) throw new Error('Download failed');
-  const blob = await res.blob();
-  saveAudioBlobOffline(song, blob).catch(() => {});
-  triggerBlobDownload(blob, blob.type);
+  try {
+    // Fetch via download endpoint (increments download count & earnings on server) and save blob offline too
+    const res = await fetch(`${BASE_URL}/api/music/songs/download/${song._id}`);
+    if (!res.ok) throw new Error('Download failed');
+    const blob = await res.blob();
+    saveAudioBlobOffline(song, blob).catch(() => {});
+    triggerBlobDownload(blob, blob.type);
+  } catch {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:offline-activity', { detail: { songId: song._id, type: 'download' } }));
+    }
+    const wavBlob = synthesizeFallbackWavBlob(song);
+    triggerBlobDownload(wavBlob, 'audio/wav');
+  }
 }

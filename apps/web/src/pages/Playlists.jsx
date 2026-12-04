@@ -11,7 +11,7 @@ import {
   removeSongFromPlaylist
 } from '../services/playlistStore';
 import SearchBar from '../components/SearchBar';
-import BASE_URL from '../config';
+import { resolveAssetUrl } from '../config';
 
 export default function Playlists() {
   const { currentTrack, isPlaying, playTrack } = usePlayer();
@@ -438,7 +438,7 @@ export default function Playlists() {
                               {isCurrent && isPlaying ? '⏸' : '▶'}
                             </button>
                             {song.coverImage ? (
-                              <img src={`${BASE_URL}${song.coverImage}`} alt="" style={{ width: '34px', height: '34px', borderRadius: '6px', objectFit: 'cover' }} />
+                              <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '34px', height: '34px', borderRadius: '6px', objectFit: 'cover' }} />
                             ) : (
                               <div style={{ width: '34px', height: '34px', borderRadius: '6px', background: '#2a2a2a', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 {song.isLocal ? '📱' : '🎵'}

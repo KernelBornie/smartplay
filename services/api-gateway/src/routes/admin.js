@@ -128,6 +128,7 @@ router.get('/dashboard', async (req, res, next) => {
           user: mockStore.users.find(u => u._id === l.user) ? { username: mockStore.users.find(u => u._id === l.user).username } : null
         }));
         dashboardData.allUsers = mockStore.users.map(u => mockStore.sanitizeUser(u));
+        dashboardData.pendingList = mockStore.songs.filter(s => s.status === 'pending');
       }
 
       return res.json({ success: true, data: dashboardData, requestId: req.requestId });
@@ -204,6 +205,7 @@ router.get('/dashboard', async (req, res, next) => {
       dashboardData.genreStats = genreStats;
       dashboardData.recentActivity = recentActivity;
       dashboardData.allUsers = await User.find().select('-password');
+      dashboardData.pendingList = await Song.find({ status: 'pending' }).populate('artist', 'username email').sort({ createdAt: -1 });
     }
 
     res.json({ success: true, data: dashboardData, requestId: req.requestId });
@@ -321,6 +323,19 @@ router.post('/approve-song', adminAuth, async (req, res, next) => {
     if (!song) throw AppError.notFound('Song not found');
     logger.info('Song approved', { songId });
     res.json({ success: true, data: song, requestId: req.requestId });
+  } catch (err) { next(err); }
+});
+
+router.post('/approve-all-pending', adminAuth, async (req, res, next) => {
+  try {
+    if (!isDBConnected()) {
+      const pending = mockStore.songs.filter(s => s.status === 'pending');
+      pending.forEach(s => { s.status = 'approved'; });
+      return res.json({ success: true, approvedCount: pending.length, data: pending, requestId: req.requestId });
+    }
+    const result = await Song.updateMany({ status: 'pending' }, { $set: { status: 'approved' } });
+    logger.info('Approved all pending songs', { modifiedCount: result.modifiedCount });
+    res.json({ success: true, approvedCount: result.modifiedCount || 0, requestId: req.requestId });
   } catch (err) { next(err); }
 });
 

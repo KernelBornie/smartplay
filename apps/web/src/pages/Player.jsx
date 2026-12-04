@@ -3,7 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import { usePlayer } from '../context/PlayerContext';
 import { getCachedCatalog, getLocalSongs, downloadSongFile } from '../services/offlineStore';
-import BASE_URL from '../config';
+import { resolveAssetUrl } from '../config';
 
 export default function Player() {
   const { id } = useParams();
@@ -50,7 +50,7 @@ export default function Player() {
     <div style={{ maxWidth: '600px', margin: '40px auto', textAlign: 'center' }}>
       {activeSong?.coverImage ? (
         <img
-          src={`${BASE_URL}${activeSong.coverImage}`}
+          src={resolveAssetUrl(activeSong.coverImage)}
           alt=""
           style={{ width: '220px', height: '220px', borderRadius: '14px', objectFit: 'cover', margin: '0 auto 24px', display: 'block' }}
         />

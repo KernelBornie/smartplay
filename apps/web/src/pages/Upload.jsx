@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { saveAudioBlobOffline } from '../services/offlineStore';
+import { uploadSongOffline, fileToDataUrl } from '../services/offlineEngine';
 
 const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
@@ -29,15 +30,41 @@ export default function Upload() {
       setError('Cover image is larger than 10MB. Please choose a smaller image.');
       return;
     }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setError('You are currently offline. Connect to the internet to upload, or play device songs directly in Library.');
-      return;
-    }
 
     setUploading(true);
     setUploadProgress(0);
     setError('');
     setSuccess('');
+
+    const saveLocallyOffline = async () => {
+      setUploadProgress(40);
+      const coverDataUrl = coverFile ? await fileToDataUrl(coverFile) : '';
+      const song = await uploadSongOffline({
+        title,
+        genre: genre || 'other',
+        album,
+        file,
+        coverDataUrl
+      });
+      setUploadProgress(100);
+      setSuccess(
+        song.status === 'approved'
+          ? 'Song saved offline & published to your library! Will sync automatically when online.'
+          : 'Song saved offline & queued for admin approval! Will sync automatically when online.'
+      );
+      setTimeout(() => navigate('/library'), 1600);
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        await saveLocallyOffline();
+      } catch (err) {
+        setError(err.response?.data?.error?.message || err.message || 'Offline save failed.');
+      } finally {
+        setUploading(false);
+      }
+      return;
+    }
 
     try {
       const formData = new FormData();
@@ -66,6 +93,18 @@ export default function Upload() {
       setSuccess('Song uploaded! Pending admin approval.');
       setTimeout(() => navigate('/library'), 1800);
     } catch (err) {
+      if (!err.response) {
+        try {
+          await saveLocallyOffline();
+          return;
+        } catch (offlineErr) {
+          setError(offlineErr.message || 'Upload failed.');
+        } finally {
+          setUploading(false);
+        }
+        return;
+      }
+
       let errorMessage = 'Upload failed. Please try again.';
       if (err.code === 'ECONNABORTED' || (err.message && err.message.toLowerCase().includes('timeout'))) {
         errorMessage = 'Upload timed out due to a slow connection. Please try again or use a smaller file.';
@@ -85,7 +124,7 @@ export default function Upload() {
   return (
     <div style={{ maxWidth: '500px', margin: '40px auto', color: '#fff' }}>
       <h2>Upload Your Music</h2>
-      <p style={{ color: '#888' }}>Upload songs and earn $0.004 per stream and $0.50 per download.</p>
+      <p style={{ color: '#888' }}>Upload songs (works online or 100% offline) and earn $0.004 per stream and $0.50 per download.</p>
       {error && <div style={{ background: '#e74c3c22', color: '#e74c3c', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>{error}</div>}
       {success && <div style={{ background: '#1db95422', color: '#1db954', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>{success}</div>}
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -134,14 +173,14 @@ export default function Upload() {
         )}
 
         <button type="submit" disabled={uploading} style={{ padding: '14px', background: uploading ? '#555' : '#1db954', color: '#000', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: uploading ? 'not-allowed' : 'pointer' }}>
-          {uploading ? `Uploading... ${uploadProgress}%` : 'Upload Song'}
+          {uploading ? `Saving... ${uploadProgress}%` : 'Upload Song'}
         </button>
       </form>
       <div style={{ marginTop: '24px', padding: '16px', background: '#111', borderRadius: '8px' }}>
         <h4 style={{ color: '#f39c12', marginBottom: '8px' }}>💰 Monetization</h4>
         <p style={{ color: '#888', fontSize: '13px' }}>• $0.004 per stream</p>
         <p style={{ color: '#888', fontSize: '13px' }}>• $0.50 per download</p>
-        <p style={{ color: '#888', fontSize: '13px' }}>• Songs require admin approval</p>
+        <p style={{ color: '#888', fontSize: '13px' }}>• Works offline & syncs when online</p>
       </div>
     </div>
   );

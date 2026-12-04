@@ -28,7 +28,7 @@ router.options('/download/:id', (req, res) => {
 });
 
 function authMiddleware(req, res, next) {
-  const token = req.headers.authorization?.replace('Bearer ', '');
+  const token = req.headers.authorization?.replace('Bearer ', '') || req.query.token;
   if (!token) return next();
   try {
     req.user = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
@@ -111,10 +111,10 @@ router.get('/stream/:id', async (req, res, next) => {
     let song;
     if (!isDBConnected()) {
       song = mockStore.findSongById(req.params.id);
-      if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
+      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
     } else {
       song = await Song.findById(req.params.id);
-      if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
+      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
     }
 
     const filePath = song.fileUrl

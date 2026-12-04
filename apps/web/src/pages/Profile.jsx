@@ -1,14 +1,15 @@
 import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import BASE_URL from '../config';
+import { resolveAssetUrl } from '../config';
 
 export default function Profile() {
-  const { user } = useAuth();
+  const { user, updateSessionUser } = useAuth();
   const [profile, setProfile] = useState(null);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
   const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (!user) {
@@ -20,35 +21,58 @@ export default function Profile() {
         setProfile(res.data.data);
         setForm(res.data.data);
       })
-      .catch(() => setProfile(null));
-  }, [user]);   // re‑fetch when user changes
+      .catch(() => {
+        setProfile({ ...user, plan: { name: 'free' } });
+        setForm({ ...user });
+      });
+  }, [user]);
 
   const handleSave = async () => {
-    await api.put('/auth/profile', form);
-    setProfile(form);
-    setEditing(false);
+    setError('');
+    try {
+      const res = await api.put('/auth/profile', form);
+      const updated = res.data?.data || form;
+      setProfile(updated);
+      setForm(updated);
+      updateSessionUser(updated);
+      setEditing(false);
+      setNotice('Profile saved!');
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Could not update profile');
+    }
   };
 
   const handlePictureUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const formData = new FormData();
-    formData.append('picture', file);
-    const res = await api.post('/auth/profile/picture', formData);
-    setProfile(res.data.data);
-    setForm(res.data.data);
+    setError('');
+    try {
+      const formData = new FormData();
+      formData.append('picture', file);
+      const res = await api.post('/auth/profile/picture', formData);
+      setProfile(res.data.data);
+      setForm(res.data.data);
+      setNotice('Profile photo updated!');
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Could not update picture');
+    }
   };
 
   const upgradeToPremium = async () => {
-    const plans = await api.get('/auth/plans');
-    const premiumPlan = plans.data.data.find(p => p.name === 'premium');
-    if (premiumPlan) {
-      const res = await api.post('/auth/subscribe', { planId: premiumPlan._id });
-      if (res.data?.data) {
-        setProfile(res.data.data);
-        setForm(res.data.data);
+    setError('');
+    try {
+      const plans = await api.get('/auth/plans');
+      const premiumPlan = plans.data.data.find(p => p.name === 'premium');
+      if (premiumPlan) {
+        const res = await api.post('/auth/subscribe', { planId: premiumPlan._id });
+        if (res.data?.data) {
+          setProfile(res.data.data);
+          setForm(res.data.data);
+        }
+        setNotice('Upgraded to Premium!');
       }
-      setNotice('Upgraded to Premium!');
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Upgrade failed');
     }
   };
 
@@ -63,10 +87,15 @@ export default function Profile() {
           {notice}
         </div>
       )}
-      
+      {error && (
+        <div style={{ background: '#e74c3c22', color: '#e74c3c', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>
+          {error}
+        </div>
+      )}
+
       <div style={{ textAlign: 'center', marginBottom: '20px' }}>
         {profile.profilePicture ? (
-          <img src={`${BASE_URL}${profile.profilePicture}`} alt="Profile" style={{ width: '100px', height: '100px', borderRadius: '50%', objectFit: 'cover' }} />
+          <img src={resolveAssetUrl(profile.profilePicture)} alt="Profile" style={{ width: '100px', height: '100px', borderRadius: '50%', objectFit: 'cover' }} />
         ) : (
           <div style={{ width: '100px', height: '100px', borderRadius: '50%', background: '#333', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '36px' }}>
             {profile.username?.[0]?.toUpperCase()}
@@ -89,14 +118,14 @@ export default function Profile() {
           <p><strong>Email:</strong> {profile.email}</p>
           <p><strong>Role:</strong> {profile.role}</p>
           <p><strong>Plan:</strong> {profile.plan?.name || 'Free'}</p>
-          {profile.plan?.name === 'premium' && <p><strong>Expires:</strong> {new Date(profile.planExpiresAt).toLocaleDateString()}</p>}
+          {profile.plan?.name === 'premium' && profile.planExpiresAt && <p><strong>Expires:</strong> {new Date(profile.planExpiresAt).toLocaleDateString()}</p>}
           <p><strong>DOB:</strong> {profile.dateOfBirth ? new Date(profile.dateOfBirth).toLocaleDateString() : 'Not set'}</p>
           <p><strong>Bio:</strong> {profile.bio || 'No bio'}</p>
           <button onClick={() => setEditing(true)} style={{ padding: '10px', background: '#333', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Edit Profile</button>
         </div>
       )}
 
-      {profile.plan?.name === 'free' && (
+      {(profile.plan?.name === 'free' || !profile.plan?.name) && (
         <div style={{ marginTop: '20px', padding: '15px', background: '#f39c1222', borderRadius: '8px' }}>
           <h3 style={{ color: '#f39c12' }}>Upgrade to Premium</h3>
           <p>Ad-free streaming, HD quality, offline downloads, and more!</p>

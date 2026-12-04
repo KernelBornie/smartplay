@@ -62,6 +62,26 @@ export default function Admin() {
     }
   };
 
+  const handleApproveAllPending = async () => {
+    const pending = songs.filter((s) => s.status === 'pending');
+    if (pending.length === 0) return;
+    setBusyId('ALL');
+    setError('');
+    try {
+      await api.post('/admin/approve-all-pending');
+      for (const s of pending) {
+        if (String(s._id).startsWith('off_')) {
+          await api.post('/admin/approve-song', { songId: s._id });
+        }
+      }
+      await loadAdminData();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Failed to approve pending songs');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleToggleFreeze = async (userId) => {
     setBusyId(userId);
     try {
@@ -202,6 +222,26 @@ export default function Admin() {
         <p style={{ color: '#888' }}>Loading admin console...</p>
       ) : (activeTab === 'pending' || activeTab === 'songs') ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          {activeTab === 'pending' && pendingSongs.length > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '4px' }}>
+              <button
+                onClick={handleApproveAllPending}
+                disabled={busyId === 'ALL'}
+                style={{
+                  padding: '8px 16px',
+                  background: '#1db954',
+                  color: '#000',
+                  border: 'none',
+                  borderRadius: '20px',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  cursor: 'pointer'
+                }}
+              >
+                {busyId === 'ALL' ? 'Approving...' : `✓ Approve All Pending (${pendingSongs.length})`}
+              </button>
+            </div>
+          )}
           {(activeTab === 'pending' ? pendingSongs : songs).length === 0 ? (
             <div style={{ background: '#121212', padding: '24px', borderRadius: '12px', color: '#888', textAlign: 'center' }}>
               {activeTab === 'pending' ? 'No pending songs awaiting approval.' : 'No songs found.'}
@@ -236,14 +276,12 @@ export default function Admin() {
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {song.status === 'approved' && (
-                    <button
-                      onClick={() => playTrack(song, songs.filter(s => s.status === 'approved'))}
-                      style={{ padding: '7px 12px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
-                    >
-                      ▶ Play
-                    </button>
-                  )}
+                  <button
+                    onClick={() => playTrack(song, songs)}
+                    style={{ padding: '7px 12px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                  >
+                    ▶ Play
+                  </button>
                   {song.status !== 'approved' && (
                     <button
                       onClick={() => handleSongAction('approve', song._id)}

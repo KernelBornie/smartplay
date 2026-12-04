@@ -1,0 +1,1064 @@
+import {
+  FALLBACK_SONGS,
+  getCachedCatalog,
+  saveCatalogCache,
+  saveAudioBlobOffline,
+  getOfflineAudioRecord
+} from './offlineStore';
+
+const USERS_KEY = 'smartplay_offline_users_v1';
+const CREDS_KEY = 'smartplay_offline_creds_v1';
+const PLANS_KEY = 'smartplay_offline_plans_v1';
+const ALL_SONGS_KEY = 'smartplay_offline_all_songs_v1';
+const STREAM_LOGS_KEY = 'smartplay_offline_stream_logs_v1';
+const SYNC_QUEUE_KEY = 'smartplay_sync_queue_v1';
+const LAST_SYNC_KEY = 'smartplay_last_sync_v1';
+
+const FREE_PLAN_ID = '650000000000000000000001';
+const PREMIUM_PLAN_ID = '650000000000000000000002';
+
+const DEFAULT_PLANS = [
+  {
+    _id: FREE_PLAN_ID,
+    name: 'free',
+    price: 0,
+    features: {
+      streamingQuality: '128kbps',
+      downloadEnabled: false,
+      uploadLimit: 5,
+      adFree: false,
+      offlineMode: false,
+      analyticsAccess: false
+    }
+  },
+  {
+    _id: PREMIUM_PLAN_ID,
+    name: 'premium',
+    price: 9.99,
+    features: {
+      streamingQuality: '320kbps',
+      downloadEnabled: true,
+      uploadLimit: 100,
+      adFree: true,
+      offlineMode: true,
+      analyticsAccess: true
+    }
+  }
+];
+
+const DEFAULT_USERS = [
+  {
+    _id: '650000000000000000000101',
+    username: 'Bornface Kangombe',
+    email: 'bornface@smartplay.com',
+    role: 'admin',
+    profilePicture: '',
+    bio: 'Platform Administrator',
+    plan: PREMIUM_PLAN_ID,
+    totalStreams: 0,
+    totalDownloads: 0,
+    totalEarnings: 0,
+    frozen: false,
+    createdAt: new Date().toISOString()
+  },
+  {
+    _id: '650000000000000000000105',
+    username: 'Slick Bowy',
+    email: 'slickbowy@smartplay.com',
+    role: 'artist',
+    profilePicture: '',
+    bio: 'Zambian Hip-Hop & Afrobeats Artist — Stay Pure Forever',
+    genre: 'hip-hop',
+    plan: PREMIUM_PLAN_ID,
+    totalStreams: 1840,
+    totalDownloads: 96,
+    totalEarnings: 55.36,
+    frozen: false,
+    createdAt: new Date().toISOString()
+  },
+  {
+    _id: '650000000000000000000102',
+    username: 'Wizzy Sandando',
+    email: 'wizzy@smartplay.com',
+    role: 'artist',
+    profilePicture: '',
+    bio: 'Zambian Afrobeats & Chill producer',
+    genre: 'chill',
+    plan: FREE_PLAN_ID,
+    totalStreams: 420,
+    totalDownloads: 18,
+    totalEarnings: 10.68,
+    frozen: false,
+    createdAt: new Date().toISOString()
+  },
+  {
+    _id: '650000000000000000000103',
+    username: 'Kabombo Kangombe',
+    email: 'kabombo@smartplay.com',
+    role: 'artist',
+    profilePicture: '',
+    bio: 'Electronic & Party beats',
+    genre: 'party',
+    plan: FREE_PLAN_ID,
+    totalStreams: 310,
+    totalDownloads: 12,
+    totalEarnings: 7.24,
+    frozen: false,
+    createdAt: new Date().toISOString()
+  },
+  {
+    _id: '650000000000000000000104',
+    username: 'Boyd Kangombe',
+    email: 'boyd@smartplay.com',
+    role: 'listener',
+    profilePicture: '',
+    bio: 'Music lover in Lusaka',
+    plan: FREE_PLAN_ID,
+    totalStreams: 0,
+    totalDownloads: 0,
+    totalEarnings: 0,
+    frozen: false,
+    createdAt: new Date().toISOString()
+  }
+];
+
+function genId(prefix = 'off') {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return fallback;
+}
+
+function writeJSON(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+function hashLocalSecret(value) {
+  // Lightweight deterministic obfuscation for offline credential verification
+  let hash = 5381;
+  const str = String(value || '');
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) + hash) ^ str.charCodeAt(i);
+  }
+  return `lh_${(hash >>> 0).toString(16)}`;
+}
+
+function ensureInitialized() {
+  if (!readJSON(PLANS_KEY, null)) {
+    writeJSON(PLANS_KEY, DEFAULT_PLANS);
+  }
+  const users = readJSON(USERS_KEY, null);
+  if (!Array.isArray(users) || users.length === 0) {
+    writeJSON(USERS_KEY, DEFAULT_USERS);
+  }
+  const creds = readJSON(CREDS_KEY, null);
+  if (!creds || typeof creds !== 'object') {
+    const seededCreds = {};
+    const defaultHash = hashLocalSecret('admin123');
+    DEFAULT_USERS.forEach((u) => {
+      seededCreds[u.email.toLowerCase()] = defaultHash;
+    });
+    writeJSON(CREDS_KEY, seededCreds);
+  }
+  const allSongs = readJSON(ALL_SONGS_KEY, null);
+  if (!Array.isArray(allSongs) || allSongs.length === 0) {
+    const base = getCachedCatalog();
+    const seeded = (base.length > 0 ? base : FALLBACK_SONGS).map((s) => ({
+      ...s,
+      status: s.status || 'approved',
+      createdAt: s.createdAt || new Date().toISOString()
+    }));
+    writeJSON(ALL_SONGS_KEY, seeded);
+    saveCatalogCache(seeded.filter((s) => s.status === 'approved'));
+  }
+}
+
+ensureInitialized();
+
+export function getStoredToken() {
+  return localStorage.getItem('token') || sessionStorage.getItem('token') || null;
+}
+
+export function getStoredUser() {
+  try {
+    const raw = localStorage.getItem('user') || sessionStorage.getItem('user');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredSession(token, user) {
+  try {
+    if (token) {
+      localStorage.setItem('token', token);
+      sessionStorage.setItem('token', token);
+    }
+    if (user) {
+      const serialized = JSON.stringify(user);
+      localStorage.setItem('user', serialized);
+      sessionStorage.setItem('user', serialized);
+    }
+  } catch {}
+}
+
+export function clearStoredSession() {
+  try {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    sessionStorage.removeItem('token');
+    sessionStorage.removeItem('user');
+  } catch {}
+}
+
+function makeOfflineToken(user) {
+  const payload = btoa(unescape(encodeURIComponent(JSON.stringify({
+    id: user._id || user.id,
+    email: user.email,
+    role: user.role,
+    offline: true,
+    iat: Date.now()
+  }))));
+  return `offline.${payload}.sig`;
+}
+
+function decodeAnyToken(token) {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(decodeURIComponent(escape(atob(base64))));
+  } catch {
+    return null;
+  }
+}
+
+function getCurrentOfflineUser() {
+  ensureInitialized();
+  const stored = getStoredUser();
+  const decoded = decodeAnyToken(getStoredToken());
+  const users = readJSON(USERS_KEY, DEFAULT_USERS);
+  const id = stored?.id || stored?._id || decoded?.id;
+  const email = (stored?.email || decoded?.email || '').toLowerCase();
+
+  let found = users.find((u) => (id && u._id === id) || (email && u.email.toLowerCase() === email));
+  if (!found && stored) {
+    found = {
+      _id: stored.id || stored._id || genId('usr'),
+      username: stored.username || (email ? email.split('@')[0] : 'User'),
+      email: stored.email || email,
+      role: stored.role || 'listener',
+      profilePicture: stored.profilePicture || '',
+      bio: stored.bio || '',
+      plan: FREE_PLAN_ID,
+      totalStreams: 0,
+      totalDownloads: 0,
+      totalEarnings: 0,
+      frozen: false,
+      createdAt: new Date().toISOString()
+    };
+  }
+  return found || null;
+}
+
+function populateUserPlan(user) {
+  if (!user) return null;
+  const plans = readJSON(PLANS_KEY, DEFAULT_PLANS);
+  const copy = { ...user };
+  const planId = typeof copy.plan === 'object' ? copy.plan?._id : copy.plan;
+  copy.plan = plans.find((p) => p._id === planId) || plans[0];
+  return copy;
+}
+
+function getAllOfflineSongs() {
+  ensureInitialized();
+  return readJSON(ALL_SONGS_KEY, FALLBACK_SONGS);
+}
+
+function saveAllOfflineSongs(songs) {
+  writeJSON(ALL_SONGS_KEY, songs);
+  const approved = songs.filter((s) => (s.status || 'approved') === 'approved');
+  if (approved.length > 0) {
+    saveCatalogCache(approved);
+  } else {
+    try {
+      localStorage.setItem('smartplay_catalog_cache_v1', JSON.stringify([]));
+    } catch {}
+  }
+}
+
+function makeHttpError(status, message) {
+  const err = new Error(message);
+  err.response = {
+    status,
+    data: {
+      success: false,
+      message,
+      error: { message }
+    }
+  };
+  return err;
+}
+
+export function getSyncQueue() {
+  return readJSON(SYNC_QUEUE_KEY, []);
+}
+
+export function enqueueSyncAction(action) {
+  const queue = getSyncQueue();
+  queue.push({
+    id: genId('sync'),
+    ...action,
+    queuedAt: new Date().toISOString()
+  });
+  writeJSON(SYNC_QUEUE_KEY, queue);
+  window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: queue.length } }));
+}
+
+export function cacheCredentialsFromOnline(email, password) {
+  if (!email || !password) return;
+  ensureInitialized();
+  const creds = readJSON(CREDS_KEY, {});
+  creds[email.toLowerCase()] = hashLocalSecret(password);
+  writeJSON(CREDS_KEY, creds);
+}
+
+export function hydrateUserFromOnline(userObj) {
+  if (!userObj) return;
+  ensureInitialized();
+  const users = readJSON(USERS_KEY, DEFAULT_USERS);
+  const uid = userObj._id || userObj.id;
+  const email = (userObj.email || '').toLowerCase();
+  const idx = users.findIndex((u) => u._id === uid || (email && u.email.toLowerCase() === email));
+  const normalized = {
+    _id: uid || genId('usr'),
+    username: userObj.username || 'User',
+    email: userObj.email || '',
+    role: userObj.role || 'listener',
+    profilePicture: userObj.profilePicture || '',
+    bio: userObj.bio || '',
+    website: userObj.website || '',
+    dateOfBirth: userObj.dateOfBirth || '',
+    plan: typeof userObj.plan === 'object' ? userObj.plan?._id : (userObj.plan || FREE_PLAN_ID),
+    planExpiresAt: userObj.planExpiresAt || null,
+    totalStreams: userObj.totalStreams || 0,
+    totalDownloads: userObj.totalDownloads || 0,
+    totalEarnings: userObj.totalEarnings || 0,
+    frozen: !!userObj.frozen,
+    createdAt: userObj.createdAt || new Date().toISOString()
+  };
+  if (idx >= 0) {
+    users[idx] = { ...users[idx], ...normalized };
+  } else {
+    users.push(normalized);
+  }
+  writeJSON(USERS_KEY, users);
+}
+
+export function hydrateFromOnlineResponse(url, method, data) {
+  if (!url || !data) return;
+  const cleanUrl = url.split('?')[0];
+  const payload = data?.data;
+
+  try {
+    if (cleanUrl === '/api/music/songs/charts' || cleanUrl === '/api/music/songs') {
+      if (Array.isArray(payload) && payload.length > 0) {
+        const existing = getAllOfflineSongs();
+        const nonApproved = existing.filter((s) => s.status && s.status !== 'approved');
+        const offlinePending = existing.filter((s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id));
+        const merged = [...payload.map((s) => ({ ...s, status: s.status || 'approved' })), ...nonApproved, ...offlinePending];
+        const dedup = Array.from(new Map(merged.map((s) => [s._id, s])).values());
+        saveAllOfflineSongs(dedup);
+      }
+    } else if (cleanUrl === '/admin/songs' && Array.isArray(payload)) {
+      const existing = getAllOfflineSongs();
+      const offlinePending = existing.filter((s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id));
+      saveAllOfflineSongs([...payload, ...offlinePending]);
+    } else if (cleanUrl === '/admin/users' && Array.isArray(payload)) {
+      const normalized = payload.map((u) => ({
+        ...u,
+        plan: typeof u.plan === 'object' ? u.plan?._id : (u.plan || FREE_PLAN_ID)
+      }));
+      writeJSON(USERS_KEY, normalized);
+    } else if (cleanUrl === '/auth/plans' && Array.isArray(payload) && payload.length > 0) {
+      writeJSON(PLANS_KEY, payload);
+    } else if ((cleanUrl === '/auth/profile' || cleanUrl === '/auth/subscribe' || cleanUrl === '/auth/profile/picture') && payload) {
+      hydrateUserFromOnline(payload);
+    } else if ((cleanUrl === '/auth/login' || cleanUrl === '/auth/register') && payload?.user) {
+      hydrateUserFromOnline(payload.user);
+    } else if (cleanUrl === '/admin/dashboard' && payload) {
+      const u = getStoredUser();
+      if (u) {
+        try {
+          localStorage.setItem(`smartplay_dashboard_${u.id || u.email}`, JSON.stringify(payload));
+        } catch {}
+      }
+      if (Array.isArray(payload.allUsers)) {
+        const normalized = payload.allUsers.map((usr) => ({
+          ...usr,
+          plan: typeof usr.plan === 'object' ? usr.plan?._id : (usr.plan || FREE_PLAN_ID)
+        }));
+        writeJSON(USERS_KEY, normalized);
+      }
+    }
+  } catch {}
+}
+
+export function recordOfflineStreamOrDownload(songId, type = 'stream') {
+  if (!songId) return;
+  ensureInitialized();
+  const songs = getAllOfflineSongs();
+  const idx = songs.findIndex((s) => s._id === songId);
+  if (idx === -1) return;
+
+  const rate = type === 'download' ? 0.50 : 0.004;
+  const song = { ...songs[idx] };
+  if (type === 'download') {
+    song.downloads = (song.downloads || 0) + 1;
+  } else {
+    song.plays = (song.plays || 0) + 1;
+  }
+  song.revenue = Number(((song.revenue || 0) + rate).toFixed(4));
+  songs[idx] = song;
+  saveAllOfflineSongs(songs);
+
+  const user = getCurrentOfflineUser();
+  const logs = readJSON(STREAM_LOGS_KEY, []);
+  logs.push({
+    _id: genId('log'),
+    user: user?._id || null,
+    song: song._id,
+    artist: song.artist || null,
+    type,
+    revenue: rate,
+    createdAt: new Date().toISOString()
+  });
+  writeJSON(STREAM_LOGS_KEY, logs.slice(-200));
+
+  if (song.artist) {
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const aIdx = users.findIndex((u) => u._id === song.artist);
+    if (aIdx >= 0) {
+      if (type === 'download') users[aIdx].totalDownloads = (users[aIdx].totalDownloads || 0) + 1;
+      else users[aIdx].totalStreams = (users[aIdx].totalStreams || 0) + 1;
+      users[aIdx].totalEarnings = Number(((users[aIdx].totalEarnings || 0) + rate).toFixed(4));
+      writeJSON(USERS_KEY, users);
+    }
+  }
+}
+
+export async function uploadSongOffline({ title, genre, album, file, coverDataUrl = '' }) {
+  ensureInitialized();
+  if (!title || !title.trim()) throw makeHttpError(400, 'Title is required');
+  if (!file) throw makeHttpError(400, 'Audio file is required');
+
+  const currentUser = getCurrentOfflineUser();
+  if (!currentUser) throw makeHttpError(401, 'Please login to upload');
+
+  const songId = genId('off_song');
+  const song = {
+    _id: songId,
+    title: title.trim(),
+    artist: currentUser._id,
+    artistName: currentUser.username || 'Artist',
+    genre: genre || 'other',
+    album: (album || '').trim(),
+    fileUrl: '',
+    coverImage: coverDataUrl || '',
+    status: currentUser.role === 'admin' ? 'approved' : 'pending',
+    plays: 0,
+    downloads: 0,
+    revenue: 0,
+    price: 0.99,
+    streamPrice: 0.004,
+    duration: 0,
+    mimeType: file.type || 'audio/mpeg',
+    fileName: file.name,
+    offlineCreated: true,
+    createdAt: new Date().toISOString()
+  };
+
+  await saveAudioBlobOffline(song, file);
+  const songs = getAllOfflineSongs();
+  saveAllOfflineSongs([song, ...songs]);
+
+  enqueueSyncAction({
+    type: 'UPLOAD_SONG',
+    songId,
+    payload: {
+      title: song.title,
+      genre: song.genre,
+      album: song.album,
+      coverDataUrl
+    }
+  });
+
+  return song;
+}
+
+export function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function buildOfflineDashboard(user) {
+  const populatedUser = populateUserPlan(user);
+  const allSongs = getAllOfflineSongs();
+  const logs = readJSON(STREAM_LOGS_KEY, []);
+  const users = readJSON(USERS_KEY, DEFAULT_USERS);
+  const dashboardData = { user: populatedUser };
+
+  if (populatedUser.role === 'listener') {
+    dashboardData.recentStreams = logs
+      .filter((l) => !l.user || l.user === populatedUser._id)
+      .slice(-10)
+      .reverse()
+      .map((l) => ({
+        ...l,
+        song: allSongs.find((s) => s._id === l.song) || null
+      }))
+      .filter((l) => l.song);
+    dashboardData.plan = populatedUser.plan;
+  } else if (populatedUser.role === 'artist') {
+    const mySongs = allSongs.filter((s) => s.artist === populatedUser._id || s.artistName === populatedUser.username);
+    dashboardData.mySongs = mySongs;
+    dashboardData.totalPlays = mySongs.reduce((acc, s) => acc + (s.plays || 0), 0);
+    dashboardData.totalEarnings = populatedUser.totalEarnings || mySongs.reduce((acc, s) => acc + (s.revenue || 0), 0);
+    dashboardData.pendingSongs = mySongs.filter((s) => s.status === 'pending').length;
+  } else if (populatedUser.role === 'admin') {
+    const approvedSongs = allSongs.filter((s) => (s.status || 'approved') === 'approved').length;
+    const pendingSongs = allSongs.filter((s) => s.status === 'pending').length;
+    const totalStreams = allSongs.reduce((acc, s) => acc + (s.plays || 0), 0);
+    const totalDownloads = allSongs.reduce((acc, s) => acc + (s.downloads || 0), 0);
+    const totalRevenue = allSongs.reduce((acc, s) => acc + (s.revenue || 0), 0);
+
+    const artistMap = new Map();
+    allSongs.forEach((s) => {
+      const name = s.artistName || 'Unknown Artist';
+      artistMap.set(name, (artistMap.get(name) || 0) + (s.plays || 0));
+    });
+    const topArtists = Array.from(artistMap.entries())
+      .map(([artistName, streams]) => ({ artistName, streams }))
+      .sort((a, b) => b.streams - a.streams)
+      .slice(0, 5);
+
+    const genreMap = new Map();
+    allSongs.filter((s) => (s.status || 'approved') === 'approved').forEach((s) => {
+      const g = s.genre || 'other';
+      const prev = genreMap.get(g) || { _id: g, count: 0, totalPlays: 0 };
+      prev.count += 1;
+      prev.totalPlays += (s.plays || 0);
+      genreMap.set(g, prev);
+    });
+
+    dashboardData.stats = {
+      totalUsers: users.length,
+      approvedSongs,
+      pendingSongs,
+      totalStreams,
+      totalDownloads,
+      totalRevenue
+    };
+    dashboardData.topArtists = topArtists;
+    dashboardData.genreStats = Array.from(genreMap.values()).sort((a, b) => b.count - a.count).slice(0, 5);
+    dashboardData.recentActivity = logs.slice(-20).reverse().map((l) => ({
+      ...l,
+      song: allSongs.find((s) => s._id === l.song) || null,
+      user: users.find((u) => u._id === l.user) ? { username: users.find((u) => u._id === l.user).username } : null
+    }));
+    dashboardData.allUsers = users;
+    dashboardData.pendingList = allSongs.filter((s) => s.status === 'pending');
+  }
+
+  return dashboardData;
+}
+
+function parseBody(data) {
+  if (!data) return {};
+  if (typeof data === 'string') {
+    try { return JSON.parse(data); } catch { return {}; }
+  }
+  return data;
+}
+
+function parseQuery(url) {
+  const idx = url.indexOf('?');
+  if (idx === -1) return {};
+  const params = new URLSearchParams(url.slice(idx + 1));
+  const out = {};
+  for (const [k, v] of params.entries()) out[k] = v;
+  return out;
+}
+
+export async function handleOfflineRequest(config) {
+  ensureInitialized();
+  const method = (config.method || 'get').toUpperCase();
+  const rawUrl = config.url || '';
+  const path = rawUrl.split('?')[0];
+  const query = { ...(config.params || {}), ...parseQuery(rawUrl) };
+  const body = parseBody(config.data);
+
+  const ok = (data) => ({
+    status: 200,
+    statusText: 'OK (Offline)',
+    headers: {},
+    config,
+    data
+  });
+
+  // ── AUTH ──
+  if (path === '/auth/login' && method === 'POST') {
+    const email = (body.email || '').trim().toLowerCase();
+    const password = body.password || '';
+    if (!email || !password) throw makeHttpError(400, 'Email and password are required');
+
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const user = users.find((u) => u.email.toLowerCase() === email);
+    if (!user) throw makeHttpError(401, 'Invalid credentials (offline account not found)');
+
+    const creds = readJSON(CREDS_KEY, {});
+    const savedHash = creds[email];
+    if (savedHash && savedHash !== hashLocalSecret(password)) {
+      throw makeHttpError(401, 'Invalid credentials');
+    }
+    if (!savedHash) {
+      creds[email] = hashLocalSecret(password);
+      writeJSON(CREDS_KEY, creds);
+    }
+
+    const token = makeOfflineToken(user);
+    const sessionUser = { id: user._id, username: user.username, email: user.email, role: user.role };
+    saveStoredSession(token, sessionUser);
+    return ok({ success: true, data: { token, user: sessionUser } });
+  }
+
+  if (path === '/auth/register' && method === 'POST') {
+    const username = (body.username || '').trim();
+    const email = (body.email || '').trim().toLowerCase();
+    const password = body.password || '';
+    const role = body.role || 'listener';
+    if (!username || !email || !password) throw makeHttpError(400, 'Username, email, and password are required');
+
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    if (users.some((u) => u.email.toLowerCase() === email)) {
+      throw makeHttpError(409, 'Email already registered');
+    }
+
+    const newUser = {
+      _id: genId('usr'),
+      username,
+      email,
+      role,
+      profilePicture: '',
+      bio: '',
+      plan: FREE_PLAN_ID,
+      totalStreams: 0,
+      totalDownloads: 0,
+      totalEarnings: 0,
+      frozen: false,
+      createdAt: new Date().toISOString()
+    };
+    users.push(newUser);
+    writeJSON(USERS_KEY, users);
+
+    const creds = readJSON(CREDS_KEY, {});
+    creds[email] = hashLocalSecret(password);
+    writeJSON(CREDS_KEY, creds);
+
+    enqueueSyncAction({
+      type: 'REGISTER_USER',
+      payload: { username, email, password, role }
+    });
+
+    const token = makeOfflineToken(newUser);
+    const sessionUser = { id: newUser._id, username: newUser.username, email: newUser.email, role: newUser.role };
+    saveStoredSession(token, sessionUser);
+    return ok({ success: true, data: { token, user: sessionUser } });
+  }
+
+  if (path === '/auth/forgot-password' && method === 'POST') {
+    const email = (body.email || '').trim().toLowerCase();
+    if (!email) throw makeHttpError(400, 'Email is required');
+    const resetToken = btoa(unescape(encodeURIComponent(JSON.stringify({
+      email,
+      purpose: 'password-reset',
+      exp: Date.now() + 15 * 60 * 1000
+    }))));
+    return ok({
+      success: true,
+      message: 'Offline password reset token generated. Use it to reset your password.',
+      resetToken
+    });
+  }
+
+  if (path === '/auth/reset-password' && method === 'POST') {
+    const { token, newPassword } = body;
+    if (!token || !newPassword) throw makeHttpError(400, 'Token and new password are required');
+    let decoded;
+    try {
+      decoded = JSON.parse(decodeURIComponent(escape(atob(token))));
+    } catch {
+      decoded = decodeAnyToken(token);
+    }
+    if (!decoded?.email || decoded.purpose !== 'password-reset') {
+      throw makeHttpError(400, 'Invalid or expired token');
+    }
+    const creds = readJSON(CREDS_KEY, {});
+    creds[decoded.email.toLowerCase()] = hashLocalSecret(newPassword);
+    writeJSON(CREDS_KEY, creds);
+    return ok({
+      success: true,
+      message: 'Password has been reset successfully offline. You can now log in.'
+    });
+  }
+
+  if (path === '/auth/profile' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Unauthorized');
+    return ok({ success: true, data: populateUserPlan(user) });
+  }
+
+  if (path === '/auth/profile' && method === 'PUT') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Unauthorized');
+    const allowed = ['username', 'bio', 'genre', 'website', 'socialLinks', 'dateOfBirth'];
+    const updates = {};
+    allowed.forEach((f) => { if (body[f] !== undefined) updates[f] = body[f]; });
+
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === user._id);
+    const updatedUser = { ...user, ...updates };
+    if (idx >= 0) users[idx] = updatedUser;
+    else users.push(updatedUser);
+    writeJSON(USERS_KEY, users);
+
+    saveStoredSession(null, {
+      id: updatedUser._id,
+      username: updatedUser.username,
+      email: updatedUser.email,
+      role: updatedUser.role
+    });
+
+    enqueueSyncAction({ type: 'UPDATE_PROFILE', payload: updates });
+    return ok({ success: true, data: populateUserPlan(updatedUser) });
+  }
+
+  if (path === '/auth/profile/picture' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Unauthorized');
+    let pictureDataUrl = body.profilePicture || '';
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      const picFile = config.data.get('picture');
+      if (picFile instanceof File) {
+        pictureDataUrl = await fileToDataUrl(picFile);
+      }
+    }
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === user._id);
+    const updatedUser = { ...user, profilePicture: pictureDataUrl };
+    if (idx >= 0) users[idx] = updatedUser;
+    else users.push(updatedUser);
+    writeJSON(USERS_KEY, users);
+
+    return ok({ success: true, data: populateUserPlan(updatedUser) });
+  }
+
+  if (path === '/auth/plans' && method === 'GET') {
+    return ok({ success: true, data: readJSON(PLANS_KEY, DEFAULT_PLANS) });
+  }
+
+  if (path === '/auth/subscribe' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Unauthorized');
+    const plans = readJSON(PLANS_KEY, DEFAULT_PLANS);
+    const plan = plans.find((p) => p._id === body.planId);
+    if (!plan) throw makeHttpError(404, 'Plan not found');
+
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === user._id);
+    const updatedUser = {
+      ...user,
+      plan: plan._id,
+      planExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    };
+    if (idx >= 0) users[idx] = updatedUser;
+    else users.push(updatedUser);
+    writeJSON(USERS_KEY, users);
+
+    enqueueSyncAction({ type: 'SUBSCRIBE_PLAN', payload: { planId: plan._id } });
+    return ok({ success: true, data: populateUserPlan(updatedUser) });
+  }
+
+  // ── MUSIC ──
+  if (path === '/api/music/songs/trending' && method === 'GET') {
+    const limit = parseInt(query.limit, 10) || 10;
+    const songs = getAllOfflineSongs()
+      .filter((s) => (s.status || 'approved') === 'approved')
+      .slice()
+      .sort((a, b) => (b.plays || 0) - (a.plays || 0))
+      .slice(0, limit);
+    return ok({ success: true, data: songs });
+  }
+
+  if (path === '/api/music/songs/charts' && method === 'GET') {
+    const songs = getAllOfflineSongs()
+      .filter((s) => (s.status || 'approved') === 'approved')
+      .slice()
+      .sort((a, b) => (b.plays || 0) - (a.plays || 0))
+      .slice(0, 50);
+    return ok({ success: true, data: songs });
+  }
+
+  if (path === '/api/music/songs/search' && method === 'GET') {
+    const q = (query.q || '').trim().toLowerCase();
+    const songs = q
+      ? getAllOfflineSongs().filter(
+          (s) =>
+            (s.status || 'approved') === 'approved' &&
+            ((s.title || '').toLowerCase().includes(q) ||
+              (s.artistName || '').toLowerCase().includes(q) ||
+              (s.genre || '').toLowerCase().includes(q))
+        )
+      : [];
+    return ok({ success: true, data: songs.slice(0, 20) });
+  }
+
+  if (path === '/api/music/songs' && method === 'GET') {
+    const genre = query.genre;
+    const search = query.search;
+    const limit = parseInt(query.limit, 10) || 50;
+    let filtered = getAllOfflineSongs().filter((s) => (s.status || 'approved') === 'approved');
+    if (genre) filtered = filtered.filter((s) => (s.genre || '').toLowerCase() === genre.toLowerCase());
+    if (search) {
+      const sLower = search.toLowerCase();
+      filtered = filtered.filter((s) => (s.title || '').toLowerCase().includes(sLower));
+    }
+    return ok({
+      success: true,
+      data: filtered.slice(0, limit),
+      pagination: { page: 1, limit, total: filtered.length }
+    });
+  }
+
+  if (path.startsWith('/api/music/songs/') && method === 'GET' && !path.includes('/stream/') && !path.includes('/download/')) {
+    const id = path.split('/').pop();
+    const song = getAllOfflineSongs().find((s) => s._id === id);
+    if (!song) throw makeHttpError(404, 'Song not found');
+    return ok({ success: true, data: song });
+  }
+
+  // ── ADMIN & DASHBOARD ──
+  if (path === '/admin/dashboard' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Login required');
+    return ok({ success: true, data: buildOfflineDashboard(user) });
+  }
+
+  if (path === '/admin/promote-me' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Login required');
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === user._id);
+    const updatedUser = { ...user, role: 'admin' };
+    if (idx >= 0) users[idx] = updatedUser;
+    writeJSON(USERS_KEY, users);
+    saveStoredSession(null, {
+      id: updatedUser._id,
+      username: updatedUser.username,
+      email: updatedUser.email,
+      role: 'admin'
+    });
+    return ok({ success: true, message: 'You are now an admin', data: updatedUser });
+  }
+
+  if (path === '/admin/songs' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const status = query.status;
+    const all = getAllOfflineSongs();
+    return ok({ success: true, data: status ? all.filter((s) => s.status === status) : all });
+  }
+
+  if (path === '/admin/users' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    return ok({ success: true, data: readJSON(USERS_KEY, DEFAULT_USERS) });
+  }
+
+  if (path === '/admin/approve-song' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const songs = getAllOfflineSongs();
+    const idx = songs.findIndex((s) => s._id === body.songId);
+    if (idx === -1) throw makeHttpError(404, 'Song not found');
+    songs[idx] = { ...songs[idx], status: 'approved' };
+    saveAllOfflineSongs(songs);
+    if (!String(body.songId).startsWith('off_')) {
+      enqueueSyncAction({ type: 'ADMIN_APPROVE_SONG', payload: { songId: body.songId } });
+    }
+    return ok({ success: true, data: songs[idx] });
+  }
+
+  if (path === '/admin/approve-all-pending' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const songs = getAllOfflineSongs();
+    let approvedCount = 0;
+    const updated = songs.map((s) => {
+      if (s.status === 'pending') {
+        approvedCount += 1;
+        if (!String(s._id).startsWith('off_')) {
+          enqueueSyncAction({ type: 'ADMIN_APPROVE_SONG', payload: { songId: s._id } });
+        }
+        return { ...s, status: 'approved' };
+      }
+      return s;
+    });
+    saveAllOfflineSongs(updated);
+    return ok({ success: true, approvedCount });
+  }
+
+  if (path === '/admin/reject-song' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const songs = getAllOfflineSongs();
+    const idx = songs.findIndex((s) => s._id === body.songId);
+    if (idx === -1) throw makeHttpError(404, 'Song not found');
+    songs[idx] = { ...songs[idx], status: 'rejected' };
+    saveAllOfflineSongs(songs);
+    if (!String(body.songId).startsWith('off_')) {
+      enqueueSyncAction({ type: 'ADMIN_REJECT_SONG', payload: { songId: body.songId } });
+    }
+    return ok({ success: true, data: songs[idx] });
+  }
+
+  if (path.startsWith('/admin/songs/') && method === 'DELETE') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const id = path.split('/').pop();
+    const songs = getAllOfflineSongs();
+    const filtered = songs.filter((s) => s._id !== id);
+    if (filtered.length === songs.length) throw makeHttpError(404, 'Song not found');
+    saveAllOfflineSongs(filtered);
+    if (!String(id).startsWith('off_')) {
+      enqueueSyncAction({ type: 'ADMIN_DELETE_SONG', payload: { songId: id } });
+    }
+    return ok({ success: true, message: 'Song deleted' });
+  }
+
+  if (path.startsWith('/admin/users/') && path.endsWith('/freeze') && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const id = path.split('/')[3];
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === id);
+    if (idx === -1) throw makeHttpError(404, 'User not found');
+    users[idx] = { ...users[idx], frozen: !users[idx].frozen };
+    writeJSON(USERS_KEY, users);
+    enqueueSyncAction({ type: 'ADMIN_FREEZE_USER', payload: { userId: id } });
+    return ok({ success: true, data: users[idx] });
+  }
+
+  if (path.startsWith('/admin/users/') && method === 'PUT') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const id = path.split('/').pop();
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === id);
+    if (idx === -1) throw makeHttpError(404, 'User not found');
+    users[idx] = { ...users[idx], ...body };
+    writeJSON(USERS_KEY, users);
+    enqueueSyncAction({ type: 'ADMIN_UPDATE_USER', payload: { userId: id, updates: body } });
+    return ok({ success: true, data: users[idx] });
+  }
+
+  throw makeHttpError(503, 'Offline fallback unavailable for this action');
+}
+
+let flushing = false;
+export async function flushSyncQueue(apiClient) {
+  if (flushing || (typeof navigator !== 'undefined' && !navigator.onLine)) return 0;
+  const queue = getSyncQueue();
+  if (queue.length === 0) return 0;
+
+  flushing = true;
+  const remaining = [];
+  let syncedCount = 0;
+
+  try {
+    for (const item of queue) {
+      try {
+        if (item.type === 'REGISTER_USER') {
+          await apiClient.post('/auth/register', item.payload);
+          syncedCount += 1;
+        } else if (item.type === 'UPDATE_PROFILE') {
+          await apiClient.put('/auth/profile', item.payload);
+          syncedCount += 1;
+        } else if (item.type === 'SUBSCRIBE_PLAN') {
+          await apiClient.post('/auth/subscribe', item.payload);
+          syncedCount += 1;
+        } else if (item.type === 'UPLOAD_SONG') {
+          const rec = await getOfflineAudioRecord(item.songId);
+          if (rec?.blob) {
+            const fd = new FormData();
+            fd.append('file', rec.blob, `${item.payload.title || 'track'}.mp3`);
+            fd.append('title', item.payload.title);
+            fd.append('genre', item.payload.genre || 'other');
+            fd.append('album', item.payload.album || '');
+            const res = await apiClient.post('/api/music/songs/upload', fd, { timeout: 300000 });
+            const uploaded = res?.data?.data;
+            if (uploaded?._id) {
+              await saveAudioBlobOffline(uploaded, rec.blob);
+              const songs = getAllOfflineSongs().filter((s) => s._id !== item.songId);
+              saveAllOfflineSongs([uploaded, ...songs]);
+            }
+          }
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_APPROVE_SONG') {
+          await apiClient.post('/admin/approve-song', item.payload);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_REJECT_SONG') {
+          await apiClient.post('/admin/reject-song', item.payload);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_DELETE_SONG') {
+          await apiClient.delete(`/admin/songs/${item.payload.songId}`);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_FREEZE_USER') {
+          await apiClient.post(`/admin/users/${item.payload.userId}/freeze`);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_UPDATE_USER') {
+          await apiClient.put(`/admin/users/${item.payload.userId}`, item.payload.updates);
+          syncedCount += 1;
+        }
+      } catch (err) {
+        // Drop permanent 4xx conflicts, retry transient network/5xx errors
+        const status = err?.response?.status;
+        if (!status || status >= 500) {
+          remaining.push(item);
+        }
+      }
+    }
+
+    writeJSON(SYNC_QUEUE_KEY, remaining);
+    if (syncedCount > 0) {
+      writeJSON(LAST_SYNC_KEY, new Date().toISOString());
+    }
+    window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: remaining.length, syncedCount } }));
+  } finally {
+    flushing = false;
+  }
+
+  return syncedCount;
+}

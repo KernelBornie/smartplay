@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePlayer } from '../context/PlayerContext';
 import { downloadSongFile } from '../services/offlineStore';
-import BASE_URL from '../config';
+import { resolveAssetUrl } from '../config';
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -132,7 +132,7 @@ export default function Player() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: '180px', flex: '0 1 260px' }}>
           {currentTrack.coverImage ? (
             <img
-              src={`${BASE_URL}${currentTrack.coverImage}`}
+              src={resolveAssetUrl(currentTrack.coverImage)}
               alt=""
               style={{ width: '48px', height: '48px', borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
             />

@@ -7,7 +7,7 @@ import { motion } from 'framer-motion';
 import MotionBackground from '../components/MotionBackground';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
 import { PWAInstallBanner } from '../components/PWAComponents';
-import BASE_URL from '../config';
+import { resolveAssetUrl } from '../config';
 import {
   saveCatalogCache,
   getCachedCatalog,
@@ -337,7 +337,7 @@ export default function Home() {
                   >
                     <div style={{
                       width: '100%', height: '120px',
-                      background: song.coverImage ? `url(${BASE_URL}${song.coverImage}) center/cover no-repeat` : '#1db95433',
+                      background: song.coverImage ? `url(${resolveAssetUrl(song.coverImage)}) center/cover no-repeat` : '#1db95433',
                       borderRadius: '8px', marginBottom: '10px', position: 'relative'
                     }}>
                       <span style={{
@@ -458,7 +458,7 @@ export default function Home() {
                   >
                     <div style={{ width: '30px', color: isCurrent ? '#1db954' : '#888', fontWeight: 'bold' }}>{i + 1}</div>
                     {song.coverImage ? (
-                      <img src={`${BASE_URL}${song.coverImage}`} alt="" style={{ width: '40px', height: '40px', borderRadius: '4px', objectFit: 'cover' }} />
+                      <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '40px', height: '40px', borderRadius: '4px', objectFit: 'cover' }} />
                     ) : (
                       <div style={{ width: '40px', height: '40px', background: '#333', borderRadius: '4px' }} />
                     )}

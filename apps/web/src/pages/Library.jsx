@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import SearchBar from '../components/SearchBar';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
-import BASE_URL from '../config';
+import { resolveAssetUrl } from '../config';
 import {
   saveCatalogCache,
   getCachedCatalog,
@@ -374,7 +374,7 @@ export default function Library() {
           marginBottom: '24px', textAlign: 'center', border: '1px solid #222'
         }}>
           {currentTrack.coverImage ? (
-            <img src={`${BASE_URL}${currentTrack.coverImage}`} alt="" style={{ width: '160px', height: '160px', borderRadius: '12px', objectFit: 'cover', marginBottom: '12px' }} />
+            <img src={resolveAssetUrl(currentTrack.coverImage)} alt="" style={{ width: '160px', height: '160px', borderRadius: '12px', objectFit: 'cover', marginBottom: '12px' }} />
           ) : (
             <div style={{
               width: '120px', height: '120px', background: '#1db95422', border: '1px solid #1db95455',
@@ -459,7 +459,7 @@ export default function Library() {
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flex: 1, minWidth: '220px' }}>
                   {song.coverImage ? (
-                    <img src={`${BASE_URL}${song.coverImage}`} alt="" style={{ width: '44px', height: '44px', borderRadius: '6px', objectFit: 'cover' }} />
+                    <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '44px', height: '44px', borderRadius: '6px', objectFit: 'cover' }} />
                   ) : (
                     <div style={{
                       width: '44px', height: '44px', background: song.isLocal ? '#1db95422' : '#333',

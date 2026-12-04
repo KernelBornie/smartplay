@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { getSyncQueue } from '../services/offlineEngine';
 
 function InstallGuideModal({ onClose, isIOS, isAndroid, isInIframe, isInstallable, onNativeInstall }) {
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '/';
@@ -321,8 +322,17 @@ export function PWAInstallBanner() {
 
 export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
+  const [pendingCount, setPendingCount] = useState(() => getSyncQueue().length);
 
-  if (isOnline) return null;
+  useEffect(() => {
+    const onQueueUpdate = (e) => {
+      setPendingCount(e?.detail?.count ?? getSyncQueue().length);
+    };
+    window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+  }, []);
+
+  if (isOnline && pendingCount === 0) return null;
 
   return (
     <div style={{
@@ -331,7 +341,7 @@ export function OfflineIndicator() {
       left: '50%',
       transform: 'translateX(-50%)',
       zIndex: 2000,
-      background: '#f39c12',
+      background: isOnline ? '#1db954' : '#f39c12',
       color: '#000',
       padding: '6px 14px',
       borderRadius: '20px',
@@ -342,7 +352,14 @@ export function OfflineIndicator() {
       alignItems: 'center',
       gap: '8px'
     }}>
-      <span>📡 Offline Mode — Playing cached songs</span>
+      {isOnline ? (
+        <span>🔄 Syncing {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'}...</span>
+      ) : (
+        <span>
+          📡 Offline Mode — All features active locally
+          {pendingCount > 0 ? ` (${pendingCount} queued)` : ''}
+        </span>
+      )}
     </div>
   );
 }

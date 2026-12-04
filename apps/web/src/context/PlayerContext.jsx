@@ -2,8 +2,11 @@ import { createContext, useContext, useState, useRef, useEffect, useCallback } f
 import {
   resolvePlayableUrl,
   getOfflineSongIds,
-  getCachedCatalog
+  getCachedCatalog,
+  synthesizeFallbackWavBlob
 } from '../services/offlineStore';
+import { recordOfflineStreamOrDownload } from '../services/offlineEngine';
+import { resolveAssetUrl } from '../config';
 
 const PlayerContext = createContext(null);
 
@@ -89,6 +92,16 @@ export function PlayerProvider({ children }) {
     };
   }, [currentTrack]);
 
+  // Track offline stream/download activity locally
+  useEffect(() => {
+    const handleActivity = (e) => {
+      const { songId, type } = e?.detail || {};
+      if (songId) recordOfflineStreamOrDownload(songId, type);
+    };
+    window.addEventListener('smartplay:offline-activity', handleActivity);
+    return () => window.removeEventListener('smartplay:offline-activity', handleActivity);
+  }, []);
+
   // Clean up object URL on provider unmount
   useEffect(() => {
     return () => {
@@ -121,6 +134,9 @@ export function PlayerProvider({ children }) {
     }
 
     loadedTrackIdRef.current = null;
+    if ((typeof navigator !== 'undefined' && !navigator.onLine) || String(song._id).startsWith('off_')) {
+      recordOfflineStreamOrDownload(song._id, 'stream');
+    }
     setCurrentTrack(song);
   }, [currentTrack]);
 
@@ -245,8 +261,11 @@ export function PlayerProvider({ children }) {
     }
 
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const artSrc = currentTrack.coverImage
-      ? (currentTrack.coverImage.startsWith('http') ? currentTrack.coverImage : `${origin}${currentTrack.coverImage}`)
+    const resolvedCover = currentTrack.coverImage ? resolveAssetUrl(currentTrack.coverImage) : '';
+    const artSrc = resolvedCover
+      ? (resolvedCover.startsWith('http') || resolvedCover.startsWith('data:') || resolvedCover.startsWith('blob:')
+        ? resolvedCover
+        : `${origin}${resolvedCover}`)
       : `${origin}/pwa-512x512.png`;
 
     try {
@@ -365,6 +384,18 @@ export function PlayerProvider({ children }) {
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
         onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
         onEnded={() => nextTrack(true)}
+        onError={() => {
+          if (!currentTrack || !audioRef.current) return;
+          if (audioRef.current.src.startsWith('blob:')) return;
+          const wavBlob = synthesizeFallbackWavBlob(currentTrack);
+          const url = URL.createObjectURL(wavBlob);
+          if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+          objectUrlRef.current = url;
+          audioRef.current.src = url;
+          audioRef.current.load();
+          audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+          recordOfflineStreamOrDownload(currentTrack._id, 'stream');
+        }}
         style={{ display: 'none' }}
       />
     </PlayerContext.Provider>
