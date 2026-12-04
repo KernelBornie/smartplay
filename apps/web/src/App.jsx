@@ -5,6 +5,8 @@ import Home from './pages/Home';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Library from './pages/Library';
+import Playlists from './pages/Playlists';
+import Admin from './pages/Admin';
 import Upload from './pages/Upload';
 import PlayerPage from './pages/Player';
 import Profile from './pages/Profile';
@@ -30,10 +32,12 @@ export default function App() {
         <Link to="/" style={{ fontSize: '24px', fontWeight: 'bold', color: '#1db954' }}>SmartPlay</Link>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <Link to="/library">Library</Link>
+          <Link to="/playlists">Playlists</Link>
           <PWAInstallButton />
           {user && (
             <>
               <Link to="/dashboard">Dashboard</Link>
+              {user.role === 'admin' && <Link to="/admin" style={{ color: '#f39c12', fontWeight: 'bold' }}>Admin</Link>}
               <Link to="/profile">Profile</Link>
               <Link to="/upload">Upload</Link>
               <span style={{ color: '#888' }}>{user.email}</span>
@@ -63,6 +67,8 @@ export default function App() {
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/library" element={<Library />} />
+          <Route path="/playlists" element={<Playlists />} />
+          <Route path="/admin" element={<Admin />} />
           <Route path="/dashboard" element={user ? <Dashboard /> : <Navigate to="/login" />} />
           <Route path="/profile" element={user ? <Profile /> : <Navigate to="/login" />} />
           <Route path="/upload" element={user ? <Upload /> : <Navigate to="/login" />} />

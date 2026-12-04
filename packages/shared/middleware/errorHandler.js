@@ -15,6 +15,27 @@ function errorHandler(err, req, res, _next) {
     });
   }
 
+  if (err.name === 'JsonWebTokenError' || err.name === 'TokenExpiredError' || err.name === 'NotBeforeError') {
+    logger.warn('JWT verification failed', { requestId, error: err.message, path: req.originalUrl });
+    return res.status(401).json({
+      success: false,
+      error: { message: 'Invalid or expired session. Please log in again.', code: 'INVALID_TOKEN' },
+      requestId
+    });
+  }
+
+  if (err.name === 'MulterError') {
+    const isTooLarge = err.code === 'LIMIT_FILE_SIZE';
+    return res.status(isTooLarge ? 413 : 400).json({
+      success: false,
+      error: {
+        message: isTooLarge ? 'File too large (maximum 50MB allowed)' : (err.message || 'File upload failed'),
+        code: err.code || 'UPLOAD_ERROR'
+      },
+      requestId
+    });
+  }
+
   if (err.name === 'ValidationError') {
     return res.status(400).json({
       success: false,

@@ -31,13 +31,13 @@ const fileFilter = (req, file, cb) => {
   const ext = path.extname(file.originalname).toLowerCase().replace('.', '');
   if (file.fieldname === 'cover') {
     const allowed = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
-    if (allowed.includes(ext)) {
+    if (allowed.includes(ext) || (file.mimetype && file.mimetype.startsWith('image/'))) {
       cb(null, true);
     } else {
       cb(new AppError(`Image format .${ext} not allowed`, 415, 'INVALID_IMAGE'), false);
     }
   } else {
-    if (UPLOAD_LIMITS.ALLOWED_FORMATS.includes(ext)) {
+    if (UPLOAD_LIMITS.ALLOWED_FORMATS.includes(ext) || (file.mimetype && file.mimetype.startsWith('audio/'))) {
       cb(null, true);
     } else {
       cb(new AppError(`Audio format .${ext} not allowed`, 415, 'INVALID_FORMAT'), false);

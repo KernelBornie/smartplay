@@ -7,28 +7,33 @@ const StreamLog = require('../../../../database/models/StreamLog');
 const mockStore = require('../../../../database/mockStore');
 const jwt = require('jsonwebtoken');
 
-function adminAuth(req, res, next) {
+function verifyRequestToken(req) {
   const token = req.headers.authorization?.replace('Bearer ', '');
   if (!token) throw AppError.unauthorized('Login required');
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
+    return jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
+  } catch {
+    throw AppError.unauthorized('Invalid or expired session. Please log in again.');
+  }
+}
+
+function adminAuth(req, res, next) {
+  try {
+    const decoded = verifyRequestToken(req);
     if (decoded.role !== 'admin') throw AppError.forbidden('Admin only');
     req.user = decoded;
     next();
   } catch (err) {
-    if (err instanceof AppError) throw err;
-    throw AppError.unauthorized('Invalid token');
+    next(err);
   }
 }
 
 router.post('/promote-me', async (req, res, next) => {
   try {
-    const token = req.headers.authorization?.replace('Bearer ', '');
-    if (!token) throw AppError.unauthorized('Login required');
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
+    const decoded = verifyRequestToken(req);
 
     if (!isDBConnected()) {
-      const user = mockStore.users.find(u => u._id === decoded.id);
+      const user = mockStore.users.find(u => u._id === decoded.id || (decoded.email && u.email.toLowerCase() === decoded.email.toLowerCase()));
       if (!user) throw AppError.notFound('User not found');
       user.role = 'admin';
       return res.json({ success: true, message: 'You are now an admin', data: mockStore.sanitizeUser(user) });
@@ -49,13 +54,19 @@ router.post('/promote-me', async (req, res, next) => {
 
 router.get('/dashboard', async (req, res, next) => {
   try {
-    const token = req.headers.authorization?.replace('Bearer ', '');
-    if (!token) throw AppError.unauthorized('Login required');
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
+    const decoded = verifyRequestToken(req);
 
     if (!isDBConnected()) {
-      const rawUser = mockStore.users.find(u => u._id === decoded.id);
-      if (!rawUser) throw AppError.notFound('User not found');
+      const rawUser = mockStore.users.find(u => u._id === decoded.id || (decoded.email && u.email.toLowerCase() === decoded.email.toLowerCase())) || {
+        _id: decoded.id,
+        email: decoded.email || '',
+        username: (decoded.email || 'User').split('@')[0],
+        role: decoded.role || 'listener',
+        plan: mockStore.plans[0]?._id || null,
+        totalStreams: 0,
+        totalDownloads: 0,
+        totalEarnings: 0
+      };
       const user = mockStore.sanitizeUser(rawUser, true);
       const dashboardData = { user };
 

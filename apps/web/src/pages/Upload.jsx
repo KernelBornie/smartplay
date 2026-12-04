@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../services/api';
+import { saveAudioBlobOffline } from '../services/offlineStore';
+
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
+const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
 export default function Upload() {
   const [title, setTitle] = useState('');
@@ -9,6 +13,7 @@ export default function Upload() {
   const [file, setFile] = useState(null);
   const [coverFile, setCoverFile] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const navigate = useNavigate();
@@ -16,30 +21,61 @@ export default function Upload() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!file) { setError('Please select an audio file'); return; }
+    if (file.size > MAX_AUDIO_BYTES) {
+      setError('Audio file is larger than 50MB. Please choose a smaller file.');
+      return;
+    }
+    if (coverFile && coverFile.size > MAX_COVER_BYTES) {
+      setError('Cover image is larger than 10MB. Please choose a smaller image.');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setError('You are currently offline. Connect to the internet to upload, or play device songs directly in Library.');
+      return;
+    }
+
     setUploading(true);
+    setUploadProgress(0);
     setError('');
     setSuccess('');
+
     try {
       const formData = new FormData();
       formData.append('file', file);
       if (coverFile) formData.append('cover', coverFile);
-      formData.append('title', title);
+      formData.append('title', title.trim());
       formData.append('genre', genre || 'other');
-      formData.append('album', album || '');
-      
-      console.log('Uploading:', { title, genre, album, fileName: file.name, fileSize: file.size });
-      
-      const response = await api.post('/api/music/songs/upload', formData);
-      console.log('Upload response:', response.data);
-      
+      formData.append('album', album.trim() || '');
+
+      const response = await api.post('/api/music/songs/upload', formData, {
+        timeout: 300000,
+        onUploadProgress: (progressEvent) => {
+          if (progressEvent.total) {
+            const pct = Math.min(99, Math.round((progressEvent.loaded * 100) / progressEvent.total));
+            setUploadProgress(pct);
+          }
+        }
+      });
+
+      setUploadProgress(100);
+      const uploadedSong = response.data?.data;
+      if (uploadedSong?._id) {
+        saveAudioBlobOffline(uploadedSong, file).catch(() => {});
+      }
+
       setSuccess('Song uploaded! Pending admin approval.');
-      setTimeout(() => navigate('/library'), 2000);
+      setTimeout(() => navigate('/library'), 1800);
     } catch (err) {
-      console.error('Upload error:', err);
-      console.error('Error response:', err.response?.data);
-      const errorMessage = err.response?.data?.error?.message || 
-                          err.message || 
-                          'Upload failed. Please try again.';
+      let errorMessage = 'Upload failed. Please try again.';
+      if (err.code === 'ECONNABORTED' || (err.message && err.message.toLowerCase().includes('timeout'))) {
+        errorMessage = 'Upload timed out due to a slow connection. Please try again or use a smaller file.';
+      } else if (err.response?.data?.error?.message) {
+        errorMessage = err.response.data.error.message;
+      } else if (err.response?.data?.message) {
+        errorMessage = err.response.data.message;
+      } else if (err.message) {
+        errorMessage = err.message;
+      }
       setError(errorMessage);
     } finally {
       setUploading(false);
@@ -63,15 +99,42 @@ export default function Upload() {
           <option value="electronic">Electronic</option>
           <option value="r&b">R&B</option>
           <option value="country">Country</option>
+          <option value="chill">Chill</option>
+          <option value="coding">Coding</option>
+          <option value="workout">Workout</option>
+          <option value="worship">Worship</option>
+          <option value="party">Party</option>
           <option value="other">Other</option>
         </select>
         <input type="text" placeholder="Album (optional)" value={album} onChange={e => setAlbum(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }} />
-        <label style={{ color: '#888' }}>Audio File *</label>
-        <input type="file" accept="audio/*" onChange={e => setFile(e.target.files[0])} style={{ padding: '10px', color: '#fff' }} />
-        <label style={{ color: '#888' }}>Cover Image (optional)</label>
-        <input type="file" accept="image/*" onChange={e => setCoverFile(e.target.files[0])} style={{ padding: '10px', color: '#fff' }} />
-        <button type="submit" disabled={uploading} style={{ padding: '14px', background: uploading ? '#555' : '#1db954', color: '#000', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>
-          {uploading ? 'Uploading...' : 'Upload Song'}
+        <label style={{ color: '#888' }}>Audio File * (max 50MB)</label>
+        <input
+          type="file"
+          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+          onChange={e => setFile(e.target.files[0])}
+          style={{ padding: '10px', color: '#fff' }}
+        />
+        <label style={{ color: '#888' }}>Cover Image (optional, max 10MB)</label>
+        <input
+          type="file"
+          accept="image/*"
+          onChange={e => setCoverFile(e.target.files[0])}
+          style={{ padding: '10px', color: '#fff' }}
+        />
+
+        {uploading && (
+          <div style={{ background: '#1a1a1a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #333' }}>
+            <div style={{
+              width: `${uploadProgress}%`,
+              height: '8px',
+              background: '#1db954',
+              transition: 'width 0.2s ease'
+            }} />
+          </div>
+        )}
+
+        <button type="submit" disabled={uploading} style={{ padding: '14px', background: uploading ? '#555' : '#1db954', color: '#000', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: uploading ? 'not-allowed' : 'pointer' }}>
+          {uploading ? `Uploading... ${uploadProgress}%` : 'Upload Song'}
         </button>
       </form>
       <div style={{ marginTop: '24px', padding: '16px', background: '#111', borderRadius: '8px' }}>

@@ -23,7 +23,7 @@ const GENRES = [
 
 const UPLOAD_LIMITS = {
   MAX_FILE_SIZE_MB: 50,
-  ALLOWED_FORMATS: ['mp3', 'wav', 'flac', 'aac', 'ogg'],
+  ALLOWED_FORMATS: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'opus', 'webm', 'mp4', 'wma'],
   MAX_SONGS_PER_USER: 100,
   MAX_PLAYLIST_SIZE: 500
 };

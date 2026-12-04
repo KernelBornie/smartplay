@@ -366,9 +366,11 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /songs/upload
-router.post('/upload', upload, async (req, res, next) => {
+router.post('/upload', (req, res, next) => {
+  if (!req.user) return next(AppError.unauthorized('Please login to upload'));
+  next();
+}, upload, async (req, res, next) => {
   try {
-    if (!req.user) throw AppError.unauthorized('Please login to upload');
     const { title, genre, album } = req.body;
     if (!title) throw AppError.badRequest('Title is required');
     if (!req.files || !req.files['file'] || !req.files['file'][0]) {

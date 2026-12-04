@@ -498,6 +498,8 @@ export default function Home() {
           )}
         </motion.div>
       </div>
+
+      <AddToPlaylistModal song={playlistTarget} onClose={() => setPlaylistTarget(null)} />
     </div>
   );
 }

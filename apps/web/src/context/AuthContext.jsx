@@ -23,6 +23,17 @@ export function AuthProvider({ children }) {
     setLoading(false);
   }, [token]);
 
+  useEffect(() => {
+    const handleExpired = () => {
+      sessionStorage.removeItem('token');
+      sessionStorage.removeItem('user');
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('smartplay:auth-expired', handleExpired);
+    return () => window.removeEventListener('smartplay:auth-expired', handleExpired);
+  }, []);
+
   const login = useCallback(async (email, password) => {
     const res = await api.post('/auth/login', { email, password });
     const t = res?.data?.data?.token;

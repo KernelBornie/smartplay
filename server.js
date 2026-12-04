@@ -24,7 +24,7 @@ if (fs.existsSync(webDistDir)) {
     if (
       req.path.startsWith('/api/') ||
       req.path.startsWith('/auth/') ||
-      req.path.startsWith('/admin/') ||
+      (req.path.startsWith('/admin/') && req.path !== '/admin/') ||
       req.path.startsWith('/uploads/') ||
       req.path.startsWith('/stream/') ||
       req.path === '/health'

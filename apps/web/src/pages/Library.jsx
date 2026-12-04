@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
+import SearchBar from '../components/SearchBar';
+import AddToPlaylistModal from '../components/AddToPlaylistModal';
 import BASE_URL from '../config';
 import {
   saveCatalogCache,
@@ -30,6 +32,8 @@ export default function Library() {
   const [deviceNotice, setDeviceNotice] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'device' | 'offline'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [playlistTarget, setPlaylistTarget] = useState(null);
 
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
@@ -68,12 +72,21 @@ export default function Library() {
   }, []);
 
   const allSongs = [...localSongs, ...songs];
-  const displayedSongs =
+  const tabSongs =
     activeTab === 'device'
       ? localSongs
       : activeTab === 'offline'
         ? allSongs.filter(s => offlineIds.has(s._id) || s.isLocal)
         : allSongs;
+
+  const q = searchQuery.trim().toLowerCase();
+  const displayedSongs = q
+    ? tabSongs.filter(
+        (s) =>
+          (s.title || '').toLowerCase().includes(q) ||
+          (s.artistName || '').toLowerCase().includes(q)
+      )
+    : tabSongs;
 
   const playStream = (song) => {
     const list = displayedSongs.length > 0 ? displayedSongs : allSongs;
@@ -236,6 +249,12 @@ export default function Library() {
           </button>
         </div>
       </div>
+
+      <SearchBar
+        query={searchQuery}
+        onChange={setSearchQuery}
+        resultCount={displayedSongs.length}
+      />
 
       {/* Local Device Music Import Bar */}
       <div
@@ -468,6 +487,20 @@ export default function Library() {
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    onClick={() => setPlaylistTarget(song)}
+                    style={{
+                      padding: '8px 12px',
+                      background: '#222',
+                      color: '#fff',
+                      border: '1px solid #333',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      fontSize: '13px'
+                    }}
+                  >
+                    + Playlist
+                  </button>
                   {song.isLocal ? (
                     <button
                       onClick={() => handleRemoveLocal(song._id)}
@@ -519,6 +552,8 @@ export default function Library() {
           })}
         </div>
       )}
+
+      <AddToPlaylistModal song={playlistTarget} onClose={() => setPlaylistTarget(null)} />
     </div>
   );
 }
