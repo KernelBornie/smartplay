@@ -8,6 +8,7 @@ export default function Profile() {
   const [profile, setProfile] = useState(null);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     if (!user) {
@@ -42,9 +43,12 @@ export default function Profile() {
     const plans = await api.get('/auth/plans');
     const premiumPlan = plans.data.data.find(p => p.name === 'premium');
     if (premiumPlan) {
-      await api.post('/auth/subscribe', { planId: premiumPlan._id });
-      alert('Upgraded to Premium!');
-      window.location.reload();
+      const res = await api.post('/auth/subscribe', { planId: premiumPlan._id });
+      if (res.data?.data) {
+        setProfile(res.data.data);
+        setForm(res.data.data);
+      }
+      setNotice('Upgraded to Premium!');
     }
   };
 
@@ -54,6 +58,11 @@ export default function Profile() {
   return (
     <div style={{ maxWidth: '600px', margin: '40px auto', color: '#fff' }}>
       <h2 style={{ fontSize: '28px', marginBottom: '20px' }}>Profile</h2>
+      {notice && (
+        <div style={{ background: '#1db95422', color: '#1db954', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>
+          {notice}
+        </div>
+      )}
       
       <div style={{ textAlign: 'center', marginBottom: '20px' }}>
         {profile.profilePicture ? (

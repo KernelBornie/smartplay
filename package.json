@@ -10,7 +10,7 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "node server.js",
+    "dev": "npm run build --workspace=apps/web && node server.js",
     "start": "node server.js",
     "build": "npm run build --workspace=apps/web",
     "lint": "npm run build --workspace=apps/web",

@@ -5,6 +5,7 @@ import { usePlayer } from '../context/PlayerContext';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import MotionBackground from '../components/MotionBackground';
+import AddToPlaylistModal from '../components/AddToPlaylistModal';
 import { PWAInstallBanner } from '../components/PWAComponents';
 import BASE_URL from '../config';
 import {
@@ -30,6 +31,7 @@ export default function Home() {
   const [offlineIds, setOfflineIds] = useState(new Set());
   const [savingId, setSavingId] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
+  const [playlistTarget, setPlaylistTarget] = useState(null);
   const deviceFileInputRef = useRef(null);
 
   const getGreeting = () => {
@@ -376,6 +378,21 @@ export default function Home() {
                       >
                         ⬇
                       </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPlaylistTarget(song);
+                        }}
+                        style={{
+                          padding: '6px 10px',
+                          background: '#222',
+                          color: '#fff',
+                          border: '1px solid #333',
+                          borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                        }}
+                      >
+                        +
+                      </button>
                     </div>
                   </motion.div>
                 );
@@ -474,6 +491,21 @@ export default function Home() {
                       }}
                     >
                       ⬇
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPlaylistTarget(song);
+                      }}
+                      style={{
+                        padding: '6px 10px',
+                        background: '#222',
+                        color: '#fff',
+                        border: '1px solid #333',
+                        borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                      }}
+                    >
+                      + Playlist
                     </button>
                     <div style={{ color: '#1db954', fontSize: '18px' }}>{isCurrent && isPlaying ? '⏸' : '▶'}</div>
                   </motion.div>
