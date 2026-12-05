@@ -65,7 +65,25 @@ export default function Dashboard() {
       setQueuedCount(getSyncQueue().length);
 
       const res = await api.get('/admin/dashboard');
-      const dash = res.data.data;
+      let dash = res.data.data;
+      if (user.role === 'artist' && dash) {
+        const merged = mergeOfflineSongsIntoList(dash.mySongs || []);
+        const emailLower = (user.email || '').toLowerCase();
+        const myMerged = merged.filter((s) => {
+          if (!String(s._id).startsWith('off_')) return true;
+          return (
+            s.artist === user.id ||
+            s.artist === user._id ||
+            (user.username && s.artistName === user.username) ||
+            (emailLower && s.artistEmail?.toLowerCase() === emailLower)
+          );
+        });
+        dash = {
+          ...dash,
+          mySongs: myMerged,
+          pendingSongs: myMerged.filter((s) => s.status === 'pending').length
+        };
+      }
       setData(dash);
 
       if (user.role === 'admin') {

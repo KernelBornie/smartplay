@@ -153,6 +153,7 @@ router.get('/stream/:id', async (req, res, next) => {
         artist.totalStreams += 1;
         artist.totalEarnings = Number((artist.totalEarnings + streamRate).toFixed(4));
       }
+      mockStore.saveStore();
     } else {
       song.plays += 1;
       song.revenue += streamRate;
@@ -270,6 +271,7 @@ router.get('/download/:id', async (req, res, next) => {
         artist.totalDownloads += 1;
         artist.totalEarnings = Number((artist.totalEarnings + downloadRate).toFixed(4));
       }
+      mockStore.saveStore();
     } else {
       song.downloads += 1;
       song.revenue += downloadRate;
@@ -404,12 +406,17 @@ router.post('/upload', (req, res, next) => {
     const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';
 
     if (!isDBConnected()) {
-      const dbUser = mockStore.users.find(u => u._id === req.user.id);
-      const artistName = (req.body.artistName && String(req.body.artistName).trim()) || (dbUser ? dbUser.username : 'Unknown Artist');
+      const dbUser = mockStore.users.find(
+        u => u._id === req.user.id || (req.user.email && u.email.toLowerCase() === req.user.email.toLowerCase())
+      );
+      const artistName =
+        (req.body.artistName && String(req.body.artistName).trim()) ||
+        (dbUser ? dbUser.username : (req.user.email ? req.user.email.split('@')[0] : 'Unknown Artist'));
       const song = {
         _id: mockStore.genId(),
         title,
-        artist: req.user.id,
+        artist: dbUser ? dbUser._id : req.user.id,
+        artistEmail: dbUser ? dbUser.email : (req.user.email || ''),
         artistName,
         genre: genre || 'other',
         album: album || '',
@@ -434,6 +441,7 @@ router.post('/upload', (req, res, next) => {
         actor: req.user,
         details: `${artistName} uploaded "${song.title}" (${initialStatus})`
       });
+      mockStore.saveStore();
       logger.info('Song uploaded (in-memory)', { requestId: req.requestId, songId: song._id, userId: req.user.id });
       return res.status(201).json({
         success: true,

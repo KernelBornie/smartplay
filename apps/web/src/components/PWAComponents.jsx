@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { getSyncQueue } from '../services/offlineEngine';
+import { getSyncQueue, getStoredToken } from '../services/offlineEngine';
 
 function InstallGuideModal({ onClose, isIOS, isAndroid, isInIframe, isInstallable, onNativeInstall }) {
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '/';
@@ -323,10 +324,22 @@ export function PWAInstallBanner() {
 export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
   const [pendingCount, setPendingCount] = useState(() => getSyncQueue().length);
+  const [needsAuth, setNeedsAuth] = useState(() => {
+    const q = getSyncQueue();
+    const tok = getStoredToken();
+    return q.length > 0 && (!tok || tok.startsWith('offline.')) && !q.some((item) => item.type === 'REGISTER_USER');
+  });
 
   useEffect(() => {
     const onQueueUpdate = (e) => {
-      setPendingCount(e?.detail?.count ?? getSyncQueue().length);
+      const q = getSyncQueue();
+      const tok = getStoredToken();
+      setPendingCount(e?.detail?.count ?? q.length);
+      if (typeof e?.detail?.needsAuth === 'boolean') {
+        setNeedsAuth(e.detail.needsAuth);
+      } else {
+        setNeedsAuth(q.length > 0 && (!tok || tok.startsWith('offline.')) && !q.some((item) => item.type === 'REGISTER_USER'));
+      }
     };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
     return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
@@ -341,7 +354,7 @@ export function OfflineIndicator() {
       left: '50%',
       transform: 'translateX(-50%)',
       zIndex: 2000,
-      background: isOnline ? '#1db954' : '#f39c12',
+      background: isOnline ? (needsAuth ? '#f39c12' : '#1db954') : '#f39c12',
       color: '#000',
       padding: '6px 14px',
       borderRadius: '20px',
@@ -353,7 +366,16 @@ export function OfflineIndicator() {
       gap: '8px'
     }}>
       {isOnline ? (
-        <span>🔄 Syncing {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'}...</span>
+        needsAuth ? (
+          <span>
+            🔒 {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'} waiting —{' '}
+            <Link to="/login" style={{ color: '#000', textDecoration: 'underline', fontWeight: 'bold' }}>
+              Sign in online to sync
+            </Link>
+          </span>
+        ) : (
+          <span>🔄 Syncing {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'}...</span>
+        )
       ) : (
         <span>
           📡 Offline Mode — All features active locally

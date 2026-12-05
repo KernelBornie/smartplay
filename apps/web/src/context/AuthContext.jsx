@@ -48,12 +48,24 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
+    const syncStateFromStorage = () => {
+      const refreshedToken = getStoredToken();
+      const refreshedUser = getStoredUser();
+      if (refreshedToken && refreshedUser) {
+        setToken(refreshedToken);
+        setUser(refreshedUser);
+      }
+    };
+    window.addEventListener('smartplay:sync-queue-updated', syncStateFromStorage);
     const timer = window.setInterval(() => {
       if (typeof navigator !== 'undefined' && navigator.onLine && getSyncQueue().length > 0) {
         flushSyncQueue(api).catch(() => {});
       }
     }, 15000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.removeEventListener('smartplay:sync-queue-updated', syncStateFromStorage);
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -77,7 +89,7 @@ export function AuthProvider({ children }) {
     setToken(t);
     setUser(u);
     if (typeof navigator !== 'undefined' && navigator.onLine && !t.startsWith('offline.')) {
-      flushSyncQueue(api).catch(() => {});
+      await flushSyncQueue(api).catch(() => {});
     }
     return u;
   }, []);
@@ -93,7 +105,7 @@ export function AuthProvider({ children }) {
     setToken(t);
     setUser(u);
     if (typeof navigator !== 'undefined' && navigator.onLine && !t.startsWith('offline.')) {
-      flushSyncQueue(api).catch(() => {});
+      await flushSyncQueue(api).catch(() => {});
     }
     return u;
   }, []);

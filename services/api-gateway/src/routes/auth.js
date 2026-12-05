@@ -77,6 +77,7 @@ router.post('/register', async (req, res, next) => {
         actor: { id: user._id, email: user.email, username: user.username },
         details: `New ${user.role} account registered: ${user.username} (${user.email})`
       });
+      mockStore.saveStore();
       const token = jwt.sign({ id: user._id, email: user.email, role: user.role }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
       logger.info('User registered (in-memory)', { userId: user._id });
       return res.status(201).json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role } } });
@@ -192,6 +193,7 @@ router.post('/reset-password', async (req, res, next) => {
       const user = mockStore.users.find(u => u.email.toLowerCase() === decoded.email.toLowerCase());
       if (!user) return res.status(400).json({ success: false, error: { message: 'User not found' } });
       user.password = await bcrypt.hash(newPassword, 10);
+      mockStore.saveStore();
       logger.info(`Password reset successful (in-memory) for ${user.email}`);
       return res.json({ success: true, message: 'Password has been reset successfully. You can now log in.' });
     }
@@ -244,6 +246,7 @@ router.put('/profile', async (req, res, next) => {
       const user = mockStore.users.find(u => u._id === decoded.id);
       if (!user) return res.status(404).json({ success: false, message: 'User not found' });
       Object.assign(user, updates);
+      mockStore.saveStore();
       return res.json({ success: true, data: mockStore.sanitizeUser(user, true) });
     }
 
@@ -265,6 +268,7 @@ router.post('/profile/picture', upload.single('picture'), async (req, res, next)
       const user = mockStore.users.find(u => u._id === decoded.id);
       if (!user) return res.status(404).json({ success: false, message: 'User not found' });
       user.profilePicture = `/uploads/profiles/${req.file.filename}`;
+      mockStore.saveStore();
       return res.json({ success: true, data: mockStore.sanitizeUser(user, true) });
     }
 
@@ -304,6 +308,7 @@ router.post('/subscribe', async (req, res, next) => {
       if (!user) return res.status(404).json({ success: false, message: 'User not found' });
       user.plan = plan._id;
       user.planExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      mockStore.saveStore();
       return res.json({ success: true, data: mockStore.sanitizeUser(user, true) });
     }
 

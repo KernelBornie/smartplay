@@ -4,6 +4,7 @@ import {
   saveCatalogCache,
   saveAudioBlobOffline,
   getOfflineAudioRecord,
+  synthesizeFallbackWavBlob,
   cachePendingSongMetadataIDB,
   removePendingSongMetadataIDB,
   getAllPendingSongsIDB,
@@ -637,7 +638,8 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
     _id: songId,
     title: title.trim(),
     artist: currentUser._id,
-    artistName: currentUser.username || 'Artist',
+    artistEmail: currentUser.email || '',
+    artistName: currentUser.username || (currentUser.email ? currentUser.email.split('@')[0] : 'Artist'),
     genre: genre || 'other',
     album: (album || '').trim(),
     fileUrl: '',
@@ -694,6 +696,27 @@ export function fileToDataUrl(file) {
   });
 }
 
+function dataUrlToBlob(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = /data:([^;]+)/i.exec(header);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const binary = atob(base64);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
 function buildOfflineDashboard(user) {
   const populatedUser = populateUserPlan(user);
   const allSongs = getAllOfflineSongs();
@@ -713,7 +736,13 @@ function buildOfflineDashboard(user) {
       .filter((l) => l.song);
     dashboardData.plan = populatedUser.plan;
   } else if (populatedUser.role === 'artist') {
-    const mySongs = allSongs.filter((s) => s.artist === populatedUser._id || s.artistName === populatedUser.username);
+    const emailLower = (populatedUser.email || '').toLowerCase();
+    const mySongs = allSongs.filter(
+      (s) =>
+        s.artist === populatedUser._id ||
+        s.artistName === populatedUser.username ||
+        (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower)
+    );
     dashboardData.mySongs = mySongs;
     dashboardData.totalPlays = mySongs.reduce((acc, s) => acc + (s.plays || 0), 0);
     dashboardData.totalEarnings = populatedUser.totalEarnings || mySongs.reduce((acc, s) => acc + (s.revenue || 0), 0);
@@ -1411,12 +1440,25 @@ export async function flushSyncQueue(apiClient) {
   flushing = true;
   const remaining = [];
   let syncedCount = 0;
+  let needsAuth = false;
 
   try {
     for (const item of queue) {
       try {
         if (item.type === 'REGISTER_USER') {
-          const res = await apiClient.post('/auth/register', item.payload);
+          let res;
+          try {
+            res = await apiClient.post('/auth/register', item.payload);
+          } catch (regErr) {
+            if (regErr?.response?.status === 409 && item.payload?.email && item.payload?.password) {
+              res = await apiClient.post('/auth/login', {
+                email: item.payload.email,
+                password: item.payload.password
+              });
+            } else {
+              throw regErr;
+            }
+          }
           const realToken = res?.data?.data?.token;
           const realUser = res?.data?.data?.user;
           if (realToken && realUser && (!getStoredToken() || getStoredToken().startsWith('offline.'))) {
@@ -1428,6 +1470,7 @@ export async function flushSyncQueue(apiClient) {
 
         const currentTok = getStoredToken();
         if (!currentTok || currentTok.startsWith('offline.')) {
+          needsAuth = true;
           remaining.push(item);
           continue;
         }
@@ -1439,32 +1482,48 @@ export async function flushSyncQueue(apiClient) {
           await apiClient.post('/auth/subscribe', item.payload);
           syncedCount += 1;
         } else if (item.type === 'UPLOAD_SONG') {
+          const localSong = getAllOfflineSongs().find((s) => s._id === item.songId);
           const rec = await getOfflineAudioRecord(item.songId);
+          let uploadBlob = null;
           if (rec?.blob) {
-            const localSong = getAllOfflineSongs().find((s) => s._id === item.songId);
-            const fd = new FormData();
-            fd.append('file', rec.blob, `${item.payload.title || 'track'}.mp3`);
-            fd.append('title', item.payload.title);
-            fd.append('genre', item.payload.genre || 'other');
-            fd.append('album', item.payload.album || '');
-            if (item.payload.artistName || localSong?.artistName) {
-              fd.append('artistName', item.payload.artistName || localSong.artistName);
+            uploadBlob = rec.blob instanceof Blob
+              ? rec.blob
+              : new Blob([rec.blob], { type: rec.mimeType || localSong?.mimeType || 'audio/mpeg' });
+          } else {
+            uploadBlob = synthesizeFallbackWavBlob(localSong || item.payload);
+          }
+
+          const fd = new FormData();
+          const safeTitle = item.payload?.title || localSong?.title || 'track';
+          const ext = uploadBlob.type && uploadBlob.type.includes('wav') ? 'wav' : 'mp3';
+          fd.append('file', uploadBlob, `${safeTitle}.${ext}`);
+          fd.append('title', safeTitle);
+          fd.append('genre', item.payload?.genre || localSong?.genre || 'other');
+          fd.append('album', item.payload?.album || localSong?.album || '');
+          if (item.payload?.artistName || localSong?.artistName) {
+            fd.append('artistName', item.payload?.artistName || localSong.artistName);
+          }
+          const coverSource = item.payload?.coverDataUrl || localSong?.coverImage || '';
+          if (coverSource.startsWith('data:')) {
+            const coverBlob = dataUrlToBlob(coverSource);
+            if (coverBlob) {
+              fd.append('cover', coverBlob, 'cover.jpg');
             }
-            if (item.payload.coverDataUrl) {
-              fd.append('coverUrl', item.payload.coverDataUrl);
-            }
-            const res = await apiClient.post('/api/music/songs/upload', fd, { timeout: 300000 });
-            const uploaded = res?.data?.data;
-            if (uploaded?._id && !uploaded.offlineCreated) {
-              await saveAudioBlobOffline(uploaded, rec.blob);
-              await removePendingSongMetadataIDB(item.songId);
-              const songs = getAllOfflineSongs().filter((s) => s._id !== item.songId);
-              saveAllOfflineSongs([uploaded, ...songs]);
-              if (localSong?.status === 'approved' && uploaded.status === 'pending') {
-                await apiClient.post('/admin/approve-song', { songId: uploaded._id }).catch(() => {});
-              } else if (localSong?.status === 'rejected' && uploaded.status !== 'rejected') {
-                await apiClient.post('/admin/reject-song', { songId: uploaded._id }).catch(() => {});
-              }
+          } else if (coverSource) {
+            fd.append('coverUrl', coverSource);
+          }
+
+          const res = await apiClient.post('/api/music/songs/upload', fd, { timeout: 300000 });
+          const uploaded = res?.data?.data;
+          if (uploaded?._id && !uploaded.offlineCreated) {
+            await saveAudioBlobOffline(uploaded, uploadBlob).catch(() => {});
+            await removePendingSongMetadataIDB(item.songId);
+            const songs = getAllOfflineSongs().filter((s) => s._id !== item.songId);
+            saveAllOfflineSongs([uploaded, ...songs]);
+            if (localSong?.status === 'approved' && uploaded.status === 'pending') {
+              await apiClient.post('/admin/approve-song', { songId: uploaded._id }).catch(() => {});
+            } else if (localSong?.status === 'rejected' && uploaded.status !== 'rejected') {
+              await apiClient.post('/admin/reject-song', { songId: uploaded._id }).catch(() => {});
             }
           }
           syncedCount += 1;
@@ -1494,9 +1553,11 @@ export async function flushSyncQueue(apiClient) {
           syncedCount += 1;
         }
       } catch (err) {
-        // Keep queue item on network, 5xx, or 401 auth errors; drop permanent 4xx conflicts
         const status = err?.response?.status;
-        if (!status || status >= 500 || status === 401) {
+        if (status === 401) {
+          needsAuth = true;
+          remaining.push(item);
+        } else if (!status || status >= 500) {
           remaining.push(item);
         } else if (item.type === 'UPLOAD_SONG') {
           await removePendingSongMetadataIDB(item.songId).catch(() => {});
@@ -1510,7 +1571,9 @@ export async function flushSyncQueue(apiClient) {
       writeJSON(LAST_SYNC_KEY, new Date().toISOString());
     }
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: remaining.length, syncedCount } }));
+      window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', {
+        detail: { count: remaining.length, syncedCount, needsAuth }
+      }));
     }
   } finally {
     flushing = false;

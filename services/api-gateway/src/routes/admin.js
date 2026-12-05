@@ -80,6 +80,7 @@ router.post('/promote-me', async (req, res, next) => {
       const user = mockStore.users.find(u => u._id === decoded.id || (decoded.email && u.email.toLowerCase() === decoded.email.toLowerCase()));
       if (!user) throw AppError.notFound('User not found');
       user.role = 'admin';
+      mockStore.saveStore();
       return res.json({ success: true, message: 'You are now an admin', data: mockStore.sanitizeUser(user) });
     }
 
@@ -125,10 +126,13 @@ router.get('/dashboard', async (req, res, next) => {
           }));
         dashboardData.plan = user.plan;
       } else if (user.role === 'artist') {
-        const mySongs = mockStore.songs.filter(s => s.artist === user._id);
+        const mySongs = mockStore.songs
+          .filter(s => s.artist === user._id || (user.email && s.artistEmail && s.artistEmail.toLowerCase() === user.email.toLowerCase()))
+          .slice()
+          .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
         dashboardData.mySongs = mySongs;
         dashboardData.totalPlays = mySongs.reduce((acc, s) => acc + (s.plays || 0), 0);
-        dashboardData.totalEarnings = user.totalEarnings || 0;
+        dashboardData.totalEarnings = user.totalEarnings || mySongs.reduce((acc, s) => acc + (s.revenue || 0), 0);
         dashboardData.pendingSongs = mySongs.filter(s => s.status === 'pending').length;
       } else if (user.role === 'admin') {
         const approvedSongs = mockStore.songs.filter(s => s.status === 'approved').length;
@@ -431,7 +435,8 @@ router.get('/songs', adminAuth, async (req, res, next) => {
   try {
     const { status } = req.query;
     if (!isDBConnected()) {
-      const songs = status ? mockStore.songs.filter(s => s.status === status) : mockStore.songs;
+      const sorted = mockStore.songs.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      const songs = status ? sorted.filter(s => s.status === status) : sorted;
       return res.json({ success: true, data: songs, requestId: req.requestId });
     }
     const query = status ? { status } : {};

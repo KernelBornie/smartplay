@@ -319,6 +319,75 @@ const appSettings = {
   updatedAt: new Date().toISOString()
 };
 
+const STORE_FILE = process.env.VERCEL
+  ? '/tmp/smartplay-store.json'
+  : path.resolve(__dirname, '.smartplay-store.json');
+
+function loadPersistedStore() {
+  try {
+    if (!fs.existsSync(STORE_FILE)) return;
+    const raw = fs.readFileSync(STORE_FILE, 'utf8');
+    if (!raw) return;
+    const data = JSON.parse(raw);
+
+    if (Array.isArray(data.users) && data.users.length > 0) {
+      const byId = new Map(users.map(u => [u._id, u]));
+      data.users.forEach(u => {
+        if (u && u._id) byId.set(u._id, u);
+      });
+      users.length = 0;
+      users.push(...byId.values());
+    }
+
+    if (Array.isArray(data.songs) && data.songs.length > 0) {
+      const byId = new Map(songs.map(s => [s._id, s]));
+      data.songs.forEach(s => {
+        if (s && s._id) byId.set(s._id, s);
+      });
+      songs.length = 0;
+      songs.push(...byId.values());
+    }
+
+    if (Array.isArray(data.streamLogs)) {
+      streamLogs.length = 0;
+      streamLogs.push(...data.streamLogs.slice(-500));
+    }
+
+    if (Array.isArray(data.activityLogs) && data.activityLogs.length > 0) {
+      activityLogs.length = 0;
+      activityLogs.push(...data.activityLogs.slice(0, 250));
+    }
+
+    if (data.appSettings && typeof data.appSettings === 'object') {
+      Object.assign(appSettings, data.appSettings);
+    }
+  } catch (err) {
+    console.warn('Could not load persisted mock store:', err.message);
+  }
+}
+
+function saveStore() {
+  try {
+    const dir = path.dirname(STORE_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpFile = `${STORE_FILE}.tmp`;
+    const snapshot = {
+      users,
+      songs,
+      streamLogs: streamLogs.slice(-500),
+      activityLogs: activityLogs.slice(0, 250),
+      appSettings,
+      savedAt: new Date().toISOString()
+    };
+    fs.writeFileSync(tmpFile, JSON.stringify(snapshot), 'utf8');
+    fs.renameSync(tmpFile, STORE_FILE);
+  } catch (err) {
+    console.warn('Could not persist mock store:', err.message);
+  }
+}
+
 function updateAppSettings(updates = {}) {
   if (typeof updates.siteName === 'string' && updates.siteName.trim()) {
     appSettings.siteName = updates.siteName.trim().slice(0, 60);
@@ -340,6 +409,7 @@ function updateAppSettings(updates = {}) {
     appSettings.maxUploadSizeMB = Math.max(1, Math.min(200, Math.round(Number(updates.maxUploadSizeMB))));
   }
   appSettings.updatedAt = new Date().toISOString();
+  saveStore();
   return { ...appSettings };
 }
 
@@ -412,8 +482,11 @@ function recordActivityLog({
   if (activityLogs.length > 250) {
     activityLogs.length = 250;
   }
+  saveStore();
   return entry;
 }
+
+loadPersistedStore();
 
 module.exports = {
   genId,
@@ -425,6 +498,7 @@ module.exports = {
   updateAppSettings,
   activityLogs,
   recordActivityLog,
+  saveStore,
   findSongById,
   getDemoAudioBuffer,
   sanitizeUser

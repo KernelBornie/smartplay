@@ -21,9 +21,9 @@ import {
 } from '../services/offlineStore';
 
 export default function Library() {
-  const [songs, setSongs] = useState([]);
+  const [songs, setSongs] = useState(() => getCachedCatalog());
   const [localSongs, setLocalSongs] = useState(() => getLocalSongs());
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [offlineIds, setOfflineIds] = useState(new Set());
   const [savingId, setSavingId] = useState(null);
   const [downloadingId, setDownloadingId] = useState(null);
