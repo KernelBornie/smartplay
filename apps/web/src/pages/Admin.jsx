@@ -4,7 +4,14 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { resolveAssetUrl } from '../config';
-import { handleOfflineRequest } from '../services/offlineEngine';
+import {
+  handleOfflineRequest,
+  mergeOfflineSongsIntoList,
+  hydratePendingFromIDB,
+  flushSyncQueue,
+  getStoredToken,
+  getSyncQueue
+} from '../services/offlineEngine';
 import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel } from '../components/AdminPanels';
 
 const GENRES = ['rock', 'pop', 'hip-hop', 'jazz', 'electronic', 'r&b', 'country', 'chill', 'coding', 'workout', 'worship', 'party', 'other'];
@@ -21,26 +28,13 @@ export default function Admin() {
   const [savingSettings, setSavingSettings] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'songs' | 'users' | 'activity' | 'settings' | 'analytics'
+  const [activeTab, setActiveTab] = useState('pending'); // 'songs' | 'pending' | 'approved' | 'rejected' | 'users' | 'activity' | 'settings' | 'analytics'
   const [songSearch, setSongSearch] = useState('');
+  const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
+  const [syncingQueue, setSyncingQueue] = useState(false);
   const [editingSong, setEditingSong] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
-
-  const mergeWithOfflineSongs = (serverSongs) => {
-    try {
-      const raw = localStorage.getItem('smartplay_offline_all_songs_v1');
-      if (!raw) return serverSongs;
-      const localAll = JSON.parse(raw);
-      if (!Array.isArray(localAll)) return serverSongs;
-      const unsynced = localAll.filter(
-        (s) => String(s._id).startsWith('off_') && !serverSongs.some((srv) => srv._id === s._id)
-      );
-      return [...unsynced, ...serverSongs];
-    } catch {
-      return serverSongs;
-    }
-  };
 
   const loadAdminData = useCallback(async () => {
     if (!user || user.role !== 'admin') {
@@ -50,6 +44,13 @@ export default function Admin() {
     setLoading(true);
     setError('');
     try {
+      await hydratePendingFromIDB();
+      const online = typeof navigator === 'undefined' || navigator.onLine;
+      if (online && getSyncQueue().length > 0 && !getStoredToken()?.startsWith('offline.')) {
+        await flushSyncQueue(api).catch(() => {});
+      }
+      setQueuedCount(getSyncQueue().length);
+
       const [dashRes, songsRes, usersRes, logsRes, settingsRes] = await Promise.all([
         api.get('/admin/dashboard'),
         api.get('/admin/songs'),
@@ -59,7 +60,7 @@ export default function Admin() {
       ]);
       const dash = dashRes.data?.data || null;
       setDashboard(dash);
-      setSongs(mergeWithOfflineSongs(songsRes.data?.data || []));
+      setSongs(mergeOfflineSongsIntoList(songsRes.data?.data || []));
       setUsers(usersRes.data?.data || []);
       setActivityLogs(logsRes.data?.data || dash?.activityLogs || []);
       setAppSettings(settingsRes.data?.data || dash?.settings || null);
@@ -75,10 +76,11 @@ export default function Admin() {
         ]);
         const dash = dashRes.data?.data || null;
         setDashboard(dash);
-        setSongs(songsRes.data?.data || []);
+        setSongs(mergeOfflineSongsIntoList(songsRes.data?.data || []));
         setUsers(usersRes.data?.data || []);
         setActivityLogs(logsRes.data?.data || dash?.activityLogs || []);
         setAppSettings(settingsRes.data?.data || dash?.settings || null);
+        setQueuedCount(getSyncQueue().length);
         setError('');
       } catch {
         setError(err.response?.data?.error?.message || 'Failed to load admin data');
@@ -91,6 +93,37 @@ export default function Admin() {
   useEffect(() => {
     loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    const onQueueUpdate = (e) => {
+      if (typeof e?.detail?.count === 'number') {
+        setQueuedCount(e.detail.count);
+      } else {
+        setQueuedCount(getSyncQueue().length);
+      }
+      if (e?.detail?.syncedCount > 0 && user?.role === 'admin') {
+        loadAdminData();
+      }
+    };
+    window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+  }, [user, loadAdminData]);
+
+  const handleManualSync = async () => {
+    setSyncingQueue(true);
+    setError('');
+    setNotice('');
+    try {
+      const count = await flushSyncQueue(api);
+      setQueuedCount(getSyncQueue().length);
+      setNotice(count > 0 ? `Synced ${count} queued offline action${count === 1 ? '' : 's'}!` : 'Offline queue checked.');
+      await loadAdminData();
+    } catch {
+      setError('Could not sync queued actions right now.');
+    } finally {
+      setSyncingQueue(false);
+    }
+  };
 
   const handleSongAction = async (action, songId) => {
     setBusyId(songId);
@@ -289,7 +322,8 @@ export default function Admin() {
     ? baseSongs.filter((s) =>
         (s.title || '').toLowerCase().includes(qSong) ||
         (s.artistName || s.artist?.username || '').toLowerCase().includes(qSong) ||
-        (s.genre || '').toLowerCase().includes(qSong)
+        (s.genre || '').toLowerCase().includes(qSong) ||
+        (s.album || '').toLowerCase().includes(qSong)
       )
     : baseSongs;
 
@@ -300,13 +334,24 @@ export default function Admin() {
           <h2 style={{ fontSize: '28px', marginBottom: '4px' }}>Admin Console</h2>
           <p style={{ color: '#888' }}>Approve uploaded tracks, manage users and songs, inspect activity logs, and configure app settings</p>
         </div>
-        <button
-          onClick={loadAdminData}
-          disabled={loading}
-          style={{ padding: '8px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '18px', cursor: 'pointer', fontSize: '13px' }}
-        >
-          {loading ? 'Refreshing...' : '↻ Refresh'}
-        </button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+          {queuedCount > 0 && (
+            <button
+              onClick={handleManualSync}
+              disabled={syncingQueue}
+              style={{ padding: '8px 16px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244', borderRadius: '18px', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold' }}
+            >
+              {syncingQueue ? 'Syncing...' : `↻ Sync Queued (${queuedCount})`}
+            </button>
+          )}
+          <button
+            onClick={loadAdminData}
+            disabled={loading}
+            style={{ padding: '8px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '18px', cursor: 'pointer', fontSize: '13px' }}
+          >
+            {loading ? 'Refreshing...' : '↻ Refresh'}
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -341,10 +386,10 @@ export default function Admin() {
       {/* Filter Tabs */}
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
         {[
+          { id: 'songs', label: `🎵 All (${songs.length})` },
           { id: 'pending', label: `⏳ Pending (${pendingSongs.length})` },
           { id: 'approved', label: `✓ Approved (${approvedSongs.length})` },
           { id: 'rejected', label: `✕ Rejected (${rejectedSongs.length})` },
-          { id: 'songs', label: `🎵 All Songs (${songs.length})` },
           { id: 'users', label: `👥 Users (${users.length})` },
           { id: 'activity', label: `📜 Activity Log (${activityLogs.length})` },
           { id: 'settings', label: '⚙️ Settings' },
@@ -374,14 +419,25 @@ export default function Admin() {
       ) : isSongTab ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '4px' }}>
-            <input
-              type="text"
-              placeholder="Search tracks by title, artist, or genre..."
-              value={songSearch}
-              onChange={(e) => setSongSearch(e.target.value)}
-              style={{ flex: '1 1 240px', maxWidth: '420px', padding: '9px 14px', background: '#141414', border: '1px solid #2b2b2b', borderRadius: '10px', color: '#fff', fontSize: '13px' }}
-            />
-            {activeTab === 'pending' && pendingSongs.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 240px', maxWidth: '440px' }}>
+              <input
+                type="text"
+                placeholder="Search tracks by title, artist, genre, or album..."
+                value={songSearch}
+                onChange={(e) => setSongSearch(e.target.value)}
+                style={{ width: '100%', padding: '9px 14px', background: '#141414', border: '1px solid #2b2b2b', borderRadius: '10px', color: '#fff', fontSize: '13px' }}
+              />
+              {songSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSongSearch('')}
+                  style={{ padding: '8px 10px', background: '#222', color: '#aaa', border: '1px solid #333', borderRadius: '8px', cursor: 'pointer', fontSize: '12px' }}
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+            {(activeTab === 'pending' || activeTab === 'songs') && pendingSongs.length > 0 && (
               <button
                 onClick={handleApproveAllPending}
                 disabled={busyId === 'ALL'}
@@ -488,6 +544,7 @@ export default function Admin() {
           ) : (
             displayedSongs.map((song) => {
               const status = song.status || 'approved';
+              const isOfflineQueued = String(song._id).startsWith('off_') || song.offlineCreated;
               return (
                 <div
                   key={song._id}
@@ -510,7 +567,14 @@ export default function Admin() {
                       <div style={{ width: '42px', height: '42px', borderRadius: '6px', background: '#222', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>🎵</div>
                     )}
                     <div>
-                      <div style={{ fontWeight: 'bold', fontSize: '15px' }}>{song.title}</div>
+                      <div style={{ fontWeight: 'bold', fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span>{song.title}</span>
+                        {isOfflineQueued && (
+                          <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '10px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
+                            Offline Queued
+                          </span>
+                        )}
+                      </div>
                       <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
                         {song.artistName || song.artist?.username || 'Unknown Artist'} · {song.genre || 'other'} ·{' '}
                         <span style={{

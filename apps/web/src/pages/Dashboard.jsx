@@ -6,7 +6,14 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import MotionBackground from '../components/MotionBackground';
 import { resolveAssetUrl } from '../config';
-import { handleOfflineRequest } from '../services/offlineEngine';
+import {
+  handleOfflineRequest,
+  mergeOfflineSongsIntoList,
+  hydratePendingFromIDB,
+  flushSyncQueue,
+  getStoredToken,
+  getSyncQueue
+} from '../services/offlineEngine';
 import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel } from '../components/AdminPanels';
 
 export default function Dashboard() {
@@ -18,33 +25,21 @@ export default function Dashboard() {
   const [activityLogs, setActivityLogs] = useState([]);
   const [appSettings, setAppSettings] = useState(null);
   const [adminSection, setAdminSection] = useState('songs'); // 'songs' | 'activity' | 'users' | 'settings'
-  const [statusFilter, setStatusFilter] = useState('pending'); // 'pending' | 'approved' | 'rejected'
+  const [statusFilter, setStatusFilter] = useState('pending'); // 'all' | 'pending' | 'approved' | 'rejected'
+  const [songSearch, setSongSearch] = useState('');
+  const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
+  const [syncingQueue, setSyncingQueue] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
   const [error, setError] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
-  const mergeWithOfflineSongs = (serverSongs) => {
-    try {
-      const raw = localStorage.getItem('smartplay_offline_all_songs_v1');
-      if (!raw) return serverSongs;
-      const localAll = JSON.parse(raw);
-      if (!Array.isArray(localAll)) return serverSongs;
-      const unsynced = localAll.filter(
-        (s) => String(s._id).startsWith('off_') && !serverSongs.some((srv) => srv._id === s._id)
-      );
-      return [...unsynced, ...serverSongs];
-    } catch {
-      return serverSongs;
-    }
-  };
-
   const applyAdminPayload = (dash) => {
     if (Array.isArray(dash?.allSongs)) {
-      setAllSongs(mergeWithOfflineSongs(dash.allSongs));
+      setAllSongs(mergeOfflineSongsIntoList(dash.allSongs));
     } else if (Array.isArray(dash?.pendingList)) {
-      setAllSongs(mergeWithOfflineSongs(dash.pendingList));
+      setAllSongs(mergeOfflineSongsIntoList(dash.pendingList));
     }
     if (Array.isArray(dash?.allUsers)) {
       setAllUsers(dash.allUsers);
@@ -62,6 +57,13 @@ export default function Dashboard() {
     if (!user) return;
     setRetrying(true);
     try {
+      await hydratePendingFromIDB();
+      const online = typeof navigator === 'undefined' || navigator.onLine;
+      if (online && getSyncQueue().length > 0 && !getStoredToken()?.startsWith('offline.')) {
+        await flushSyncQueue(api).catch(() => {});
+      }
+      setQueuedCount(getSyncQueue().length);
+
       const res = await api.get('/admin/dashboard');
       const dash = res.data.data;
       setData(dash);
@@ -71,7 +73,7 @@ export default function Dashboard() {
         if (!hasAll) {
           try {
             const songsRes = await api.get('/admin/songs');
-            setAllSongs(mergeWithOfflineSongs(songsRes.data?.data || []));
+            setAllSongs(mergeOfflineSongsIntoList(songsRes.data?.data || []));
           } catch {}
         }
         if (!Array.isArray(dash?.activityLogs)) {
@@ -99,6 +101,7 @@ export default function Dashboard() {
         if (dash) {
           setData(dash);
           if (user.role === 'admin') applyAdminPayload(dash);
+          setQueuedCount(getSyncQueue().length);
           setError(false);
           setRetrying(false);
           return;
@@ -132,6 +135,36 @@ export default function Dashboard() {
     }
     fetchDashboard();
   }, [user, fetchDashboard]);
+
+  useEffect(() => {
+    const onQueueUpdate = (e) => {
+      if (typeof e?.detail?.count === 'number') {
+        setQueuedCount(e.detail.count);
+      } else {
+        setQueuedCount(getSyncQueue().length);
+      }
+      if (e?.detail?.syncedCount > 0 && user) {
+        fetchDashboard();
+      }
+    };
+    window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+  }, [user, fetchDashboard]);
+
+  const handleManualSync = async () => {
+    setSyncingQueue(true);
+    setActionNotice('');
+    try {
+      const count = await flushSyncQueue(api);
+      setQueuedCount(getSyncQueue().length);
+      setActionNotice(count > 0 ? `Synced ${count} queued offline action${count === 1 ? '' : 's'}!` : 'Offline queue checked.');
+      await fetchDashboard();
+    } catch {
+      setActionNotice('Could not sync queued actions right now.');
+    } finally {
+      setSyncingQueue(false);
+    }
+  };
 
   const handleSongAction = async (action, songId) => {
     setBusyId(songId);
@@ -254,12 +287,23 @@ export default function Dashboard() {
   const pendingSongs = allSongs.filter((s) => s.status === 'pending');
   const approvedSongs = allSongs.filter((s) => (s.status || 'approved') === 'approved');
   const rejectedSongs = allSongs.filter((s) => s.status === 'rejected');
-  const filteredSongs =
-    statusFilter === 'pending'
-      ? pendingSongs
-      : statusFilter === 'approved'
-        ? approvedSongs
-        : rejectedSongs;
+  const statusBaseSongs =
+    statusFilter === 'all'
+      ? allSongs
+      : statusFilter === 'pending'
+        ? pendingSongs
+        : statusFilter === 'approved'
+          ? approvedSongs
+          : rejectedSongs;
+  const searchNorm = songSearch.trim().toLowerCase();
+  const filteredSongs = searchNorm
+    ? statusBaseSongs.filter((s) =>
+        (s.title || '').toLowerCase().includes(searchNorm) ||
+        (s.artistName || s.artist?.username || '').toLowerCase().includes(searchNorm) ||
+        (s.genre || '').toLowerCase().includes(searchNorm) ||
+        (s.album || '').toLowerCase().includes(searchNorm)
+      )
+    : statusBaseSongs;
 
   return (
     <div style={{ position: 'relative', minHeight: '100vh' }}>
@@ -389,68 +433,124 @@ export default function Dashboard() {
                 <div style={{ background: '#121212', border: '1px solid #242424', borderRadius: '14px', padding: '20px', marginBottom: '20px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
                     <h3 style={{ margin: 0, fontSize: '18px' }}>Song Submissions & Approvals</h3>
-                    {statusFilter === 'pending' && pendingSongs.length > 0 && (
-                      <button
-                        onClick={handleApproveAllPending}
-                        disabled={busyId === 'ALL'}
-                        style={{
-                          padding: '8px 16px',
-                          background: '#1db954',
-                          color: '#000',
-                          border: 'none',
-                          borderRadius: '20px',
-                          fontWeight: 'bold',
-                          fontSize: '13px',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {busyId === 'ALL' ? 'Approving...' : `✓ Approve All Pending (${pendingSongs.length})`}
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Status Filter Toggle: Pending / Approved / Rejected */}
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}>
-                    {[
-                      { id: 'pending', label: `⏳ Pending (${pendingSongs.length})`, activeBg: '#f39c12', activeColor: '#000' },
-                      { id: 'approved', label: `✓ Approved (${approvedSongs.length})`, activeBg: '#1db954', activeColor: '#000' },
-                      { id: 'rejected', label: `✕ Rejected (${rejectedSongs.length})`, activeBg: '#e74c3c', activeColor: '#fff' }
-                    ].map((tab) => {
-                      const active = statusFilter === tab.id;
-                      return (
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      {queuedCount > 0 && (
                         <button
-                          key={tab.id}
                           type="button"
-                          onClick={() => setStatusFilter(tab.id)}
+                          onClick={handleManualSync}
+                          disabled={syncingQueue}
+                          style={{
+                            padding: '7px 14px',
+                            background: '#f39c1222',
+                            color: '#f39c12',
+                            border: '1px solid #f39c1244',
+                            borderRadius: '20px',
+                            fontWeight: 'bold',
+                            fontSize: '12px',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {syncingQueue ? 'Syncing...' : `↻ Sync Queued (${queuedCount})`}
+                        </button>
+                      )}
+                      {(statusFilter === 'pending' || statusFilter === 'all') && pendingSongs.length > 0 && (
+                        <button
+                          onClick={handleApproveAllPending}
+                          disabled={busyId === 'ALL'}
                           style={{
                             padding: '8px 16px',
+                            background: '#1db954',
+                            color: '#000',
+                            border: 'none',
                             borderRadius: '20px',
-                            border: active ? '1px solid transparent' : '1px solid #333',
-                            background: active ? tab.activeBg : '#1b1b1b',
-                            color: active ? tab.activeColor : '#ddd',
                             fontWeight: 'bold',
                             fontSize: '13px',
                             cursor: 'pointer'
                           }}
                         >
-                          {tab.label}
+                          {busyId === 'ALL' ? 'Approving...' : `✓ Approve All Pending (${pendingSongs.length})`}
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Status Filter Toggle: All / Pending / Approved / Rejected */}
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      {[
+                        { id: 'all', label: `🎵 All (${allSongs.length})`, activeBg: '#1db954', activeColor: '#000' },
+                        { id: 'pending', label: `⏳ Pending (${pendingSongs.length})`, activeBg: '#f39c12', activeColor: '#000' },
+                        { id: 'approved', label: `✓ Approved (${approvedSongs.length})`, activeBg: '#1db954', activeColor: '#000' },
+                        { id: 'rejected', label: `✕ Rejected (${rejectedSongs.length})`, activeBg: '#e74c3c', activeColor: '#fff' }
+                      ].map((tab) => {
+                        const active = statusFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setStatusFilter(tab.id)}
+                            style={{
+                              padding: '8px 16px',
+                              borderRadius: '20px',
+                              border: active ? '1px solid transparent' : '1px solid #333',
+                              background: active ? tab.activeBg : '#1b1b1b',
+                              color: active ? tab.activeColor : '#ddd',
+                              fontWeight: 'bold',
+                              fontSize: '13px',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 220px', maxWidth: '340px' }}>
+                      <input
+                        type="text"
+                        placeholder="Search by title, artist, genre, or album..."
+                        value={songSearch}
+                        onChange={(e) => setSongSearch(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          background: '#181818',
+                          border: '1px solid #2e2e2e',
+                          borderRadius: '10px',
+                          color: '#fff',
+                          fontSize: '13px'
+                        }}
+                      />
+                      {songSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setSongSearch('')}
+                          style={{ padding: '7px 10px', background: '#222', color: '#aaa', border: '1px solid #333', borderRadius: '8px', cursor: 'pointer', fontSize: '12px' }}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {filteredSongs.length === 0 ? (
                     <p style={{ color: '#888', fontSize: '14px', margin: 0 }}>
-                      {statusFilter === 'pending'
-                        ? 'All songs are reviewed — no pending approvals.'
-                        : statusFilter === 'approved'
-                          ? 'No approved songs yet.'
-                          : 'No rejected songs.'}
+                      {searchNorm
+                        ? `No songs match "${songSearch.trim()}" in ${statusFilter === 'all' ? 'any status' : statusFilter}.`
+                        : statusFilter === 'pending'
+                          ? 'All songs are reviewed — no pending approvals.'
+                          : statusFilter === 'approved'
+                            ? 'No approved songs yet.'
+                            : statusFilter === 'rejected'
+                              ? 'No rejected songs.'
+                              : 'No songs available yet.'}
                     </p>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       {filteredSongs.map((song) => {
                         const status = song.status || 'approved';
+                        const isOfflineQueued = String(song._id).startsWith('off_') || song.offlineCreated;
                         return (
                           <div
                             key={song._id}
@@ -473,7 +573,14 @@ export default function Dashboard() {
                                 <div style={{ width: '40px', height: '40px', background: '#282828', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>🎵</div>
                               )}
                               <div>
-                                <div style={{ fontWeight: 'bold', fontSize: '15px' }}>{song.title}</div>
+                                <div style={{ fontWeight: 'bold', fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                  <span>{song.title}</span>
+                                  {isOfflineQueued && (
+                                    <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '10px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
+                                      Offline Queued
+                                    </span>
+                                  )}
+                                </div>
                                 <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
                                   {song.artistName || song.artist?.username || 'Unknown Artist'} · {song.genre || 'other'} ·{' '}
                                   <span style={{

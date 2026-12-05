@@ -1,8 +1,10 @@
 import BASE_URL from '../config';
 
 const DB_NAME = 'smartplay-offline-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_AUDIO = 'audioBlobs';
+const STORE_PENDING_SONGS = 'pendingSongs';
+const STORE_SYNC_QUEUE = 'syncQueue';
 const CATALOG_KEY = 'smartplay_catalog_cache_v1';
 const LOCAL_SONGS_KEY = 'smartplay_local_songs_v1';
 
@@ -128,10 +130,110 @@ function openDB() {
       if (!db.objectStoreNames.contains(STORE_AUDIO)) {
         db.createObjectStore(STORE_AUDIO, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORE_PENDING_SONGS)) {
+        db.createObjectStore(STORE_PENDING_SONGS, { keyPath: '_id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_SYNC_QUEUE)) {
+        db.createObjectStore(STORE_SYNC_QUEUE, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+export async function cachePendingSongMetadataIDB(song) {
+  if (!song || !song._id) return false;
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_PENDING_SONGS, 'readwrite');
+      tx.objectStore(STORE_PENDING_SONGS).put({
+        ...song,
+        cachedAt: Date.now()
+      });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function removePendingSongMetadataIDB(songId) {
+  if (!songId) return false;
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_PENDING_SONGS, 'readwrite');
+      tx.objectStore(STORE_PENDING_SONGS).delete(songId);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function getAllPendingSongsIDB() {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_PENDING_SONGS, 'readonly');
+      const req = tx.objectStore(STORE_PENDING_SONGS).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function enqueueOfflineSubmissionIDB(item) {
+  if (!item || !item.id) return false;
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_SYNC_QUEUE, 'readwrite');
+      tx.objectStore(STORE_SYNC_QUEUE).put(item);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function replaceOfflineSyncQueueIDB(items = []) {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_SYNC_QUEUE, 'readwrite');
+      const store = tx.objectStore(STORE_SYNC_QUEUE);
+      store.clear();
+      items.forEach((item) => {
+        if (item && item.id) store.put(item);
+      });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function getOfflineSyncQueueIDB() {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_SYNC_QUEUE, 'readonly');
+      const req = tx.objectStore(STORE_SYNC_QUEUE).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
 }
 
 export function saveCatalogCache(songs) {

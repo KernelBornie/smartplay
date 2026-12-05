@@ -3,7 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { saveAudioBlobOffline } from '../services/offlineStore';
-import { uploadSongOffline, fileToDataUrl, getAppSettingsOffline } from '../services/offlineEngine';
+import {
+  uploadSongOffline,
+  fileToDataUrl,
+  getAppSettingsOffline,
+  flushSyncQueue,
+  getStoredToken
+} from '../services/offlineEngine';
 
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
@@ -83,6 +89,11 @@ export default function Upload() {
     }
 
     try {
+      // If user registered offline and is now online, flush REGISTER_USER first so upload uses a real server JWT
+      if (getStoredToken()?.startsWith('offline.')) {
+        await flushSyncQueue(api).catch(() => {});
+      }
+
       const formData = new FormData();
       formData.append('file', file);
       if (coverFile) formData.append('cover', coverFile);

@@ -6,7 +6,10 @@ import {
   saveStoredSession,
   clearStoredSession,
   cacheCredentialsFromOnline,
-  hydrateUserFromOnline
+  hydrateUserFromOnline,
+  flushSyncQueue,
+  hydratePendingFromIDB,
+  getSyncQueue
 } from '../services/offlineEngine';
 
 const AuthContext = createContext(null);
@@ -24,6 +27,33 @@ export function AuthProvider({ children }) {
       setUser(savedUser);
     }
     setLoading(false);
+
+    hydratePendingFromIDB()
+      .then(() => {
+        if (typeof navigator !== 'undefined' && navigator.onLine && getSyncQueue().length > 0) {
+          return flushSyncQueue(api);
+        }
+        return 0;
+      })
+      .then(() => {
+        const refreshedToken = getStoredToken();
+        const refreshedUser = getStoredUser();
+        if (refreshedToken && refreshedUser) {
+          setToken(refreshedToken);
+          setUser(refreshedUser);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const timer = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine && getSyncQueue().length > 0) {
+        flushSyncQueue(api).catch(() => {});
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -46,6 +76,9 @@ export function AuthProvider({ children }) {
     hydrateUserFromOnline(u);
     setToken(t);
     setUser(u);
+    if (typeof navigator !== 'undefined' && navigator.onLine && !t.startsWith('offline.')) {
+      flushSyncQueue(api).catch(() => {});
+    }
     return u;
   }, []);
 
@@ -59,6 +92,9 @@ export function AuthProvider({ children }) {
     hydrateUserFromOnline(u);
     setToken(t);
     setUser(u);
+    if (typeof navigator !== 'undefined' && navigator.onLine && !t.startsWith('offline.')) {
+      flushSyncQueue(api).catch(() => {});
+    }
     return u;
   }, []);
 

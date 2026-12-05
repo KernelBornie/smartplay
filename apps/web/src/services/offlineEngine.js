@@ -3,7 +3,13 @@ import {
   getCachedCatalog,
   saveCatalogCache,
   saveAudioBlobOffline,
-  getOfflineAudioRecord
+  getOfflineAudioRecord,
+  cachePendingSongMetadataIDB,
+  removePendingSongMetadataIDB,
+  getAllPendingSongsIDB,
+  enqueueOfflineSubmissionIDB,
+  replaceOfflineSyncQueueIDB,
+  getOfflineSyncQueueIDB
 } from './offlineStore';
 
 const USERS_KEY = 'smartplay_offline_users_v1';
@@ -394,13 +400,70 @@ export function getSyncQueue() {
 
 export function enqueueSyncAction(action) {
   const queue = getSyncQueue();
-  queue.push({
+  const entry = {
     id: genId('sync'),
     ...action,
     queuedAt: new Date().toISOString()
-  });
+  };
+  queue.push(entry);
   writeJSON(SYNC_QUEUE_KEY, queue);
-  window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: queue.length } }));
+  enqueueOfflineSubmissionIDB(entry).catch(() => {});
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: queue.length } }));
+  }
+}
+
+export function mergeOfflineSongsIntoList(serverSongs = []) {
+  const list = Array.isArray(serverSongs) ? serverSongs : [];
+  const localAll = getAllOfflineSongs();
+  const unsynced = localAll.filter(
+    (s) => String(s._id).startsWith('off_') && !list.some((srv) => srv._id === s._id)
+  );
+  return [...unsynced, ...list];
+}
+
+export async function hydratePendingFromIDB() {
+  ensureInitialized();
+  try {
+    const [idbPendingSongs, idbQueue] = await Promise.all([
+      getAllPendingSongsIDB(),
+      getOfflineSyncQueueIDB()
+    ]);
+
+    if (idbPendingSongs.length > 0) {
+      const existing = getAllOfflineSongs();
+      const map = new Map(existing.map((s) => [s._id, s]));
+      let changed = false;
+      idbPendingSongs.forEach((p) => {
+        if (p && p._id && !map.has(p._id)) {
+          map.set(p._id, p);
+          changed = true;
+        }
+      });
+      if (changed) {
+        saveAllOfflineSongs(Array.from(map.values()));
+      }
+    }
+
+    if (idbQueue.length > 0) {
+      const existingQueue = getSyncQueue();
+      const qMap = new Map(existingQueue.map((item) => [item.id, item]));
+      let qChanged = false;
+      idbQueue.forEach((item) => {
+        if (item && item.id && !qMap.has(item.id)) {
+          qMap.set(item.id, item);
+          qChanged = true;
+        }
+      });
+      if (qChanged) {
+        const merged = Array.from(qMap.values()).sort((a, b) => new Date(a.queuedAt || 0) - new Date(b.queuedAt || 0));
+        writeJSON(SYNC_QUEUE_KEY, merged);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: merged.length } }));
+        }
+      }
+    }
+  } catch {}
 }
 
 export function cacheCredentialsFromOnline(email, password) {
@@ -568,7 +631,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
     throw makeHttpError(403, 'Uploads are currently disabled by an administrator.');
   }
 
-  const initialStatus = settings.autoApproveSongs || currentUser.role === 'admin' ? 'approved' : 'pending';
+  const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';
   const songId = genId('off_song');
   const song = {
     _id: songId,
@@ -593,6 +656,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
   };
 
   await saveAudioBlobOffline(song, file);
+  await cachePendingSongMetadataIDB(song);
   const songs = getAllOfflineSongs();
   saveAllOfflineSongs([song, ...songs]);
 
@@ -613,6 +677,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
       title: song.title,
       genre: song.genre,
       album: song.album,
+      artistName: song.artistName,
       coverDataUrl
     }
   });
@@ -1071,6 +1136,9 @@ export async function handleOfflineRequest(config) {
     if (idx === -1) throw makeHttpError(404, 'Song not found');
     songs[idx] = { ...songs[idx], status: 'approved' };
     saveAllOfflineSongs(songs);
+    if (String(body.songId).startsWith('off_')) {
+      cachePendingSongMetadataIDB(songs[idx]).catch(() => {});
+    }
     logOfflineActivity({
       action: 'song_approved',
       category: 'songs',
@@ -1096,10 +1164,13 @@ export async function handleOfflineRequest(config) {
       if (s.status === 'pending') {
         approvedCount += 1;
         titles.push(s.title);
-        if (!String(s._id).startsWith('off_')) {
+        const approvedSong = { ...s, status: 'approved' };
+        if (String(s._id).startsWith('off_')) {
+          cachePendingSongMetadataIDB(approvedSong).catch(() => {});
+        } else {
           enqueueSyncAction({ type: 'ADMIN_APPROVE_SONG', payload: { songId: s._id } });
         }
-        return { ...s, status: 'approved' };
+        return approvedSong;
       }
       return s;
     });
@@ -1126,6 +1197,9 @@ export async function handleOfflineRequest(config) {
     if (idx === -1) throw makeHttpError(404, 'Song not found');
     songs[idx] = { ...songs[idx], status: 'rejected' };
     saveAllOfflineSongs(songs);
+    if (String(body.songId).startsWith('off_')) {
+      cachePendingSongMetadataIDB(songs[idx]).catch(() => {});
+    }
     logOfflineActivity({
       action: 'song_rejected',
       category: 'songs',
@@ -1155,6 +1229,9 @@ export async function handleOfflineRequest(config) {
     });
     songs[idx] = { ...songs[idx], ...updates };
     saveAllOfflineSongs(songs);
+    if (String(id).startsWith('off_')) {
+      cachePendingSongMetadataIDB(songs[idx]).catch(() => {});
+    }
     logOfflineActivity({
       action: 'song_updated',
       category: 'songs',
@@ -1179,6 +1256,7 @@ export async function handleOfflineRequest(config) {
     const filtered = songs.filter((s) => s._id !== id);
     if (filtered.length === songs.length) throw makeHttpError(404, 'Song not found');
     saveAllOfflineSongs(filtered);
+    removePendingSongMetadataIDB(id).catch(() => {});
     logOfflineActivity({
       action: 'song_deleted',
       category: 'songs',
@@ -1326,6 +1404,7 @@ export async function handleOfflineRequest(config) {
 let flushing = false;
 export async function flushSyncQueue(apiClient) {
   if (flushing || (typeof navigator !== 'undefined' && !navigator.onLine)) return 0;
+  await hydratePendingFromIDB();
   const queue = getSyncQueue();
   if (queue.length === 0) return 0;
 
@@ -1340,11 +1419,20 @@ export async function flushSyncQueue(apiClient) {
           const res = await apiClient.post('/auth/register', item.payload);
           const realToken = res?.data?.data?.token;
           const realUser = res?.data?.data?.user;
-          if (realToken && realUser && getStoredToken()?.startsWith('offline.')) {
+          if (realToken && realUser && (!getStoredToken() || getStoredToken().startsWith('offline.'))) {
             saveStoredSession(realToken, realUser);
           }
           syncedCount += 1;
-        } else if (item.type === 'UPDATE_PROFILE') {
+          continue;
+        }
+
+        const currentTok = getStoredToken();
+        if (!currentTok || currentTok.startsWith('offline.')) {
+          remaining.push(item);
+          continue;
+        }
+
+        if (item.type === 'UPDATE_PROFILE') {
           await apiClient.put('/auth/profile', item.payload);
           syncedCount += 1;
         } else if (item.type === 'SUBSCRIBE_PLAN') {
@@ -1353,17 +1441,30 @@ export async function flushSyncQueue(apiClient) {
         } else if (item.type === 'UPLOAD_SONG') {
           const rec = await getOfflineAudioRecord(item.songId);
           if (rec?.blob) {
+            const localSong = getAllOfflineSongs().find((s) => s._id === item.songId);
             const fd = new FormData();
             fd.append('file', rec.blob, `${item.payload.title || 'track'}.mp3`);
             fd.append('title', item.payload.title);
             fd.append('genre', item.payload.genre || 'other');
             fd.append('album', item.payload.album || '');
+            if (item.payload.artistName || localSong?.artistName) {
+              fd.append('artistName', item.payload.artistName || localSong.artistName);
+            }
+            if (item.payload.coverDataUrl) {
+              fd.append('coverUrl', item.payload.coverDataUrl);
+            }
             const res = await apiClient.post('/api/music/songs/upload', fd, { timeout: 300000 });
             const uploaded = res?.data?.data;
-            if (uploaded?._id) {
+            if (uploaded?._id && !uploaded.offlineCreated) {
               await saveAudioBlobOffline(uploaded, rec.blob);
+              await removePendingSongMetadataIDB(item.songId);
               const songs = getAllOfflineSongs().filter((s) => s._id !== item.songId);
               saveAllOfflineSongs([uploaded, ...songs]);
+              if (localSong?.status === 'approved' && uploaded.status === 'pending') {
+                await apiClient.post('/admin/approve-song', { songId: uploaded._id }).catch(() => {});
+              } else if (localSong?.status === 'rejected' && uploaded.status !== 'rejected') {
+                await apiClient.post('/admin/reject-song', { songId: uploaded._id }).catch(() => {});
+              }
             }
           }
           syncedCount += 1;
@@ -1393,19 +1494,24 @@ export async function flushSyncQueue(apiClient) {
           syncedCount += 1;
         }
       } catch (err) {
-        // Drop permanent 4xx conflicts, retry transient network/5xx errors
+        // Keep queue item on network, 5xx, or 401 auth errors; drop permanent 4xx conflicts
         const status = err?.response?.status;
-        if (!status || status >= 500) {
+        if (!status || status >= 500 || status === 401) {
           remaining.push(item);
+        } else if (item.type === 'UPLOAD_SONG') {
+          await removePendingSongMetadataIDB(item.songId).catch(() => {});
         }
       }
     }
 
     writeJSON(SYNC_QUEUE_KEY, remaining);
+    await replaceOfflineSyncQueueIDB(remaining);
     if (syncedCount > 0) {
       writeJSON(LAST_SYNC_KEY, new Date().toISOString());
     }
-    window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: remaining.length, syncedCount } }));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: remaining.length, syncedCount } }));
+    }
   } finally {
     flushing = false;
   }

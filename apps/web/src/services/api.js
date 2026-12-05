@@ -17,15 +17,22 @@ api.interceptors.request.use((config) => {
   const token = getStoredToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
 
+  const url = config.url || '';
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
   const isOfflineToken = Boolean(token && token.startsWith('offline.'));
+  const isOnlineCapableAuthOrPublic =
+    url.includes('/auth/login') ||
+    url.includes('/auth/register') ||
+    url.includes('/auth/forgot-password') ||
+    url.includes('/auth/reset-password') ||
+    url.includes('/admin/public-settings');
   const isLocalSongAction =
-    ((config.url?.includes('/admin/approve-song') || config.url?.includes('/admin/reject-song')) &&
+    ((url.includes('/admin/approve-song') || url.includes('/admin/reject-song')) &&
       String(config.data?.songId || '').startsWith('off_')) ||
-    (config.url?.startsWith('/admin/songs/off_') &&
+    (url.startsWith('/admin/songs/off_') &&
       (config.method?.toLowerCase() === 'delete' || config.method?.toLowerCase() === 'put'));
 
-  if (isOffline || isOfflineToken || isLocalSongAction) {
+  if (isOffline || isLocalSongAction || (isOfflineToken && !isOnlineCapableAuthOrPublic)) {
     config.adapter = () => handleOfflineRequest(config);
   }
   return config;
@@ -66,10 +73,7 @@ api.interceptors.response.use(
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
-    const token = getStoredToken();
-    if (token && !token.startsWith('offline.')) {
-      flushSyncQueue(api).catch(() => {});
-    }
+    flushSyncQueue(api).catch(() => {});
   });
 }
 

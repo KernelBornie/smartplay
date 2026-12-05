@@ -405,7 +405,7 @@ router.post('/upload', (req, res, next) => {
 
     if (!isDBConnected()) {
       const dbUser = mockStore.users.find(u => u._id === req.user.id);
-      const artistName = dbUser ? dbUser.username : 'Unknown Artist';
+      const artistName = (req.body.artistName && String(req.body.artistName).trim()) || (dbUser ? dbUser.username : 'Unknown Artist');
       const song = {
         _id: mockStore.genId(),
         title,
