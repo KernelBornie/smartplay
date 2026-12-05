@@ -17,14 +17,14 @@ api.interceptors.request.use((config) => {
   const token = getStoredToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    config.adapter = () => handleOfflineRequest(config);
-  } else if (
-    (config.url?.includes('/admin/approve-song') || config.url?.includes('/admin/reject-song')) &&
-    String(config.data?.songId || '').startsWith('off_')
-  ) {
-    config.adapter = () => handleOfflineRequest(config);
-  } else if (config.url?.startsWith('/admin/songs/off_') && config.method?.toLowerCase() === 'delete') {
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  const isOfflineToken = Boolean(token && token.startsWith('offline.'));
+  const isLocalSongAction =
+    ((config.url?.includes('/admin/approve-song') || config.url?.includes('/admin/reject-song')) &&
+      String(config.data?.songId || '').startsWith('off_')) ||
+    (config.url?.startsWith('/admin/songs/off_') && config.method?.toLowerCase() === 'delete');
+
+  if (isOffline || isOfflineToken || isLocalSongAction) {
     config.adapter = () => handleOfflineRequest(config);
   }
   return config;
@@ -39,9 +39,13 @@ api.interceptors.response.use(
     const status = error?.response?.status;
     const reqUrl = error?.config?.url || '';
     const isAuthAttempt = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
+    const token = getStoredToken();
 
-    // Network unreachable or timeout -> seamlessly serve from local offline engine
-    if (!error?.response && error?.config) {
+    // Network unreachable, timeout, 5xx server/proxy error, or offline token -> serve seamlessly from local offline engine
+    if (
+      error?.config &&
+      (!error?.response || status >= 500 || (status === 401 && token?.startsWith('offline.')))
+    ) {
       try {
         return await handleOfflineRequest(error.config);
       } catch (offlineErr) {
@@ -49,8 +53,7 @@ api.interceptors.response.use(
       }
     }
 
-    if (status === 401 && !isAuthAttempt && getStoredToken()) {
-      const token = getStoredToken();
+    if (status === 401 && !isAuthAttempt && token) {
       if (!token.startsWith('offline.')) {
         clearStoredSession();
         window.dispatchEvent(new CustomEvent('smartplay:auth-expired'));
@@ -62,7 +65,10 @@ api.interceptors.response.use(
 
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
-    flushSyncQueue(api).catch(() => {});
+    const token = getStoredToken();
+    if (token && !token.startsWith('offline.')) {
+      flushSyncQueue(api).catch(() => {});
+    }
   });
 }
 

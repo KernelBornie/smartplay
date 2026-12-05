@@ -129,6 +129,7 @@ router.get('/dashboard', async (req, res, next) => {
         }));
         dashboardData.allUsers = mockStore.users.map(u => mockStore.sanitizeUser(u));
         dashboardData.pendingList = mockStore.songs.filter(s => s.status === 'pending');
+        dashboardData.allSongs = mockStore.songs.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       }
 
       return res.json({ success: true, data: dashboardData, requestId: req.requestId });
@@ -205,7 +206,8 @@ router.get('/dashboard', async (req, res, next) => {
       dashboardData.genreStats = genreStats;
       dashboardData.recentActivity = recentActivity;
       dashboardData.allUsers = await User.find().select('-password');
-      dashboardData.pendingList = await Song.find({ status: 'pending' }).populate('artist', 'username email').sort({ createdAt: -1 });
+      dashboardData.allSongs = await Song.find().populate('artist', 'username email').sort({ createdAt: -1 });
+      dashboardData.pendingList = dashboardData.allSongs.filter(s => s.status === 'pending');
     }
 
     res.json({ success: true, data: dashboardData, requestId: req.requestId });

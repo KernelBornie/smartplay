@@ -52,10 +52,19 @@ export default defineConfig({
         ]
       },
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,woff,woff2}'],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/admin\//, /^\/uploads\//, /^\/assets\/aistudio\//],
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/auth\//,
+          /^\/admin\/(dashboard|songs|users|stats|approve-song|approve-all-pending|reject-song|promote-me)/,
+          /^\/uploads\//,
+          /^\/assets\/aistudio\//
+        ],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.startsWith('/api/music/songs') && !url.pathname.includes('/stream/') && !url.pathname.includes('/download/'),

@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
+import { resolveAssetUrl } from '../config';
+import { handleOfflineRequest } from '../services/offlineEngine';
 
 export default function Admin() {
   const { user } = useAuth();
@@ -12,9 +14,25 @@ export default function Admin() {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'songs' | 'users' | 'analytics'
+  const [notice, setNotice] = useState('');
+  const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'songs' | 'users' | 'analytics'
   const [busyId, setBusyId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+  const mergeWithOfflineSongs = (serverSongs) => {
+    try {
+      const raw = localStorage.getItem('smartplay_offline_all_songs_v1');
+      if (!raw) return serverSongs;
+      const localAll = JSON.parse(raw);
+      if (!Array.isArray(localAll)) return serverSongs;
+      const unsynced = localAll.filter(
+        (s) => String(s._id).startsWith('off_') && !serverSongs.some((srv) => srv._id === s._id)
+      );
+      return [...unsynced, ...serverSongs];
+    } catch {
+      return serverSongs;
+    }
+  };
 
   const loadAdminData = useCallback(async () => {
     if (!user || user.role !== 'admin') {
@@ -30,10 +48,23 @@ export default function Admin() {
         api.get('/admin/users')
       ]);
       setDashboard(dashRes.data?.data || null);
-      setSongs(songsRes.data?.data || []);
+      setSongs(mergeWithOfflineSongs(songsRes.data?.data || []));
       setUsers(usersRes.data?.data || []);
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Failed to load admin data');
+      // Defensive local offline fallback so Admin Console always loads even if network/token/server fails
+      try {
+        const [dashRes, songsRes, usersRes] = await Promise.all([
+          handleOfflineRequest({ method: 'get', url: '/admin/dashboard' }),
+          handleOfflineRequest({ method: 'get', url: '/admin/songs' }),
+          handleOfflineRequest({ method: 'get', url: '/admin/users' })
+        ]);
+        setDashboard(dashRes.data?.data || null);
+        setSongs(songsRes.data?.data || []);
+        setUsers(usersRes.data?.data || []);
+        setError('');
+      } catch {
+        setError(err.response?.data?.error?.message || 'Failed to load admin data');
+      }
     } finally {
       setLoading(false);
     }
@@ -45,14 +76,19 @@ export default function Admin() {
 
   const handleSongAction = async (action, songId) => {
     setBusyId(songId);
+    setError('');
+    setNotice('');
     try {
       if (action === 'approve') {
         await api.post('/admin/approve-song', { songId });
+        setNotice('Song approved and published!');
       } else if (action === 'reject') {
         await api.post('/admin/reject-song', { songId });
+        setNotice('Song rejected.');
       } else if (action === 'delete') {
         await api.delete(`/admin/songs/${songId}`);
         setConfirmDeleteId(null);
+        setNotice('Song deleted.');
       }
       await loadAdminData();
     } catch (err) {
@@ -67,6 +103,7 @@ export default function Admin() {
     if (pending.length === 0) return;
     setBusyId('ALL');
     setError('');
+    setNotice('');
     try {
       await api.post('/admin/approve-all-pending');
       for (const s of pending) {
@@ -74,6 +111,7 @@ export default function Admin() {
           await api.post('/admin/approve-song', { songId: s._id });
         }
       }
+      setNotice(`Approved ${pending.length} pending ${pending.length === 1 ? 'song' : 'songs'}!`);
       await loadAdminData();
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Failed to approve pending songs');
@@ -143,14 +181,27 @@ export default function Admin() {
   }
 
   const pendingSongs = songs.filter((s) => s.status === 'pending');
-  const stats = dashboard?.stats || {
-    totalUsers: users.length,
-    approvedSongs: songs.filter((s) => s.status === 'approved').length,
+  const approvedSongs = songs.filter((s) => (s.status || 'approved') === 'approved');
+  const rejectedSongs = songs.filter((s) => s.status === 'rejected');
+
+  const stats = {
+    totalUsers: dashboard?.stats?.totalUsers ?? users.length,
+    approvedSongs: approvedSongs.length,
     pendingSongs: pendingSongs.length,
-    totalStreams: songs.reduce((a, s) => a + (s.plays || 0), 0),
-    totalDownloads: songs.reduce((a, s) => a + (s.downloads || 0), 0),
-    totalRevenue: songs.reduce((a, s) => a + (s.revenue || 0), 0)
+    totalStreams: dashboard?.stats?.totalStreams ?? songs.reduce((a, s) => a + (s.plays || 0), 0),
+    totalDownloads: dashboard?.stats?.totalDownloads ?? songs.reduce((a, s) => a + (s.downloads || 0), 0),
+    totalRevenue: dashboard?.stats?.totalRevenue ?? songs.reduce((a, s) => a + (s.revenue || 0), 0)
   };
+
+  const isSongTab = activeTab === 'pending' || activeTab === 'approved' || activeTab === 'rejected' || activeTab === 'songs';
+  const displayedSongs =
+    activeTab === 'pending'
+      ? pendingSongs
+      : activeTab === 'approved'
+        ? approvedSongs
+        : activeTab === 'rejected'
+          ? rejectedSongs
+          : songs;
 
   return (
     <div style={{ color: '#fff', maxWidth: '1100px', margin: '0 auto' }}>
@@ -174,6 +225,12 @@ export default function Admin() {
         </div>
       )}
 
+      {notice && (
+        <div style={{ background: '#1db95422', border: '1px solid #1db95444', color: '#1db954', padding: '12px 16px', borderRadius: '10px', marginBottom: '18px' }}>
+          {notice}
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '14px', marginBottom: '24px' }}>
         {[
@@ -191,10 +248,12 @@ export default function Admin() {
         ))}
       </div>
 
-      {/* Tabs */}
+      {/* Filter Tabs: Pending / Approved / Rejected / All Songs / Users / Analytics */}
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
         {[
-          { id: 'pending', label: `⏳ Pending Songs (${pendingSongs.length})` },
+          { id: 'pending', label: `⏳ Pending (${pendingSongs.length})` },
+          { id: 'approved', label: `✓ Approved (${approvedSongs.length})` },
+          { id: 'rejected', label: `✕ Rejected (${rejectedSongs.length})` },
           { id: 'songs', label: `🎵 All Songs (${songs.length})` },
           { id: 'users', label: `👥 Users (${users.length})` },
           { id: 'analytics', label: '📊 Analytics' }
@@ -220,7 +279,7 @@ export default function Admin() {
 
       {loading && songs.length === 0 ? (
         <p style={{ color: '#888' }}>Loading admin console...</p>
-      ) : (activeTab === 'pending' || activeTab === 'songs') ? (
+      ) : isSongTab ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {activeTab === 'pending' && pendingSongs.length > 0 && (
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '4px' }}>
@@ -242,91 +301,107 @@ export default function Admin() {
               </button>
             </div>
           )}
-          {(activeTab === 'pending' ? pendingSongs : songs).length === 0 ? (
+          {displayedSongs.length === 0 ? (
             <div style={{ background: '#121212', padding: '24px', borderRadius: '12px', color: '#888', textAlign: 'center' }}>
-              {activeTab === 'pending' ? 'No pending songs awaiting approval.' : 'No songs found.'}
+              {activeTab === 'pending'
+                ? 'No pending songs awaiting approval.'
+                : activeTab === 'approved'
+                  ? 'No approved songs yet.'
+                  : activeTab === 'rejected'
+                    ? 'No rejected songs.'
+                    : 'No songs found.'}
             </div>
           ) : (
-            (activeTab === 'pending' ? pendingSongs : songs).map((song) => (
-              <div
-                key={song._id}
-                style={{
-                  background: '#121212',
-                  border: '1px solid #222',
-                  borderRadius: '12px',
-                  padding: '14px 16px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '12px'
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 'bold', fontSize: '15px' }}>{song.title}</div>
-                  <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
-                    {song.artistName || song.artist?.username || 'Unknown Artist'} · {song.genre} ·{' '}
-                    <span style={{
-                      color: song.status === 'approved' ? '#1db954' : song.status === 'rejected' ? '#e74c3c' : '#f39c12',
-                      fontWeight: 'bold'
-                    }}>
-                      {song.status.toUpperCase()}
-                    </span>
-                    {' '}· ▶ {song.plays || 0} · ⬇ {song.downloads || 0}
+            displayedSongs.map((song) => {
+              const status = song.status || 'approved';
+              return (
+                <div
+                  key={song._id}
+                  style={{
+                    background: '#121212',
+                    border: '1px solid #222',
+                    borderRadius: '12px',
+                    padding: '14px 16px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '12px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    {song.coverImage ? (
+                      <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '42px', height: '42px', borderRadius: '6px', objectFit: 'cover' }} />
+                    ) : (
+                      <div style={{ width: '42px', height: '42px', borderRadius: '6px', background: '#222', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>🎵</div>
+                    )}
+                    <div>
+                      <div style={{ fontWeight: 'bold', fontSize: '15px' }}>{song.title}</div>
+                      <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
+                        {song.artistName || song.artist?.username || 'Unknown Artist'} · {song.genre || 'other'} ·{' '}
+                        <span style={{
+                          color: status === 'approved' ? '#1db954' : status === 'rejected' ? '#e74c3c' : '#f39c12',
+                          fontWeight: 'bold'
+                        }}>
+                          {status.toUpperCase()}
+                        </span>
+                        {' '}· ▶ {song.plays || 0} · ⬇ {song.downloads || 0}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      onClick={() => playTrack(song, displayedSongs)}
+                      style={{ padding: '7px 12px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                    >
+                      ▶ Play
+                    </button>
+                    {status !== 'approved' && (
+                      <button
+                        onClick={() => handleSongAction('approve', song._id)}
+                        disabled={busyId === song._id || busyId === 'ALL'}
+                        style={{ padding: '7px 12px', background: '#1db954', color: '#000', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '12px' }}
+                      >
+                        ✓ Approve
+                      </button>
+                    )}
+                    {status !== 'rejected' && (
+                      <button
+                        onClick={() => handleSongAction('reject', song._id)}
+                        disabled={busyId === song._id || busyId === 'ALL'}
+                        style={{ padding: '7px 12px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                      >
+                        ✕ Reject
+                      </button>
+                    )}
+                    {confirmDeleteId === song._id ? (
+                      <>
+                        <button
+                          onClick={() => handleSongAction('delete', song._id)}
+                          disabled={busyId === song._id}
+                          style={{ padding: '7px 12px', background: '#e74c3c', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '12px' }}
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteId(null)}
+                          style={{ padding: '7px 10px', background: '#222', color: '#ccc', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        onClick={() => setConfirmDeleteId(song._id)}
+                        style={{ padding: '7px 12px', background: '#2a1818', color: '#e74c3c', border: '1px solid #e74c3c44', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                      >
+                        🗑 Delete
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  <button
-                    onClick={() => playTrack(song, songs)}
-                    style={{ padding: '7px 12px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
-                  >
-                    ▶ Play
-                  </button>
-                  {song.status !== 'approved' && (
-                    <button
-                      onClick={() => handleSongAction('approve', song._id)}
-                      disabled={busyId === song._id}
-                      style={{ padding: '7px 12px', background: '#1db954', color: '#000', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '12px' }}
-                    >
-                      ✓ Approve
-                    </button>
-                  )}
-                  {song.status !== 'rejected' && (
-                    <button
-                      onClick={() => handleSongAction('reject', song._id)}
-                      disabled={busyId === song._id}
-                      style={{ padding: '7px 12px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
-                    >
-                      Reject
-                    </button>
-                  )}
-                  {confirmDeleteId === song._id ? (
-                    <>
-                      <button
-                        onClick={() => handleSongAction('delete', song._id)}
-                        disabled={busyId === song._id}
-                        style={{ padding: '7px 12px', background: '#e74c3c', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '12px' }}
-                      >
-                        Confirm
-                      </button>
-                      <button
-                        onClick={() => setConfirmDeleteId(null)}
-                        style={{ padding: '7px 10px', background: '#222', color: '#ccc', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      onClick={() => setConfirmDeleteId(song._id)}
-                      style={{ padding: '7px 12px', background: '#2a1818', color: '#e74c3c', border: '1px solid #e74c3c44', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
-                    >
-                      🗑 Delete
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       ) : activeTab === 'users' ? (

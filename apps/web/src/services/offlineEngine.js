@@ -401,6 +401,11 @@ export function hydrateFromOnlineResponse(url, method, data) {
           localStorage.setItem(`smartplay_dashboard_${u.id || u.email}`, JSON.stringify(payload));
         } catch {}
       }
+      if (Array.isArray(payload.allSongs)) {
+        const existing = getAllOfflineSongs();
+        const offlinePending = existing.filter((s) => String(s._id).startsWith('off_') && !payload.allSongs.some((p) => p._id === s._id));
+        saveAllOfflineSongs([...payload.allSongs, ...offlinePending]);
+      }
       if (Array.isArray(payload.allUsers)) {
         const normalized = payload.allUsers.map((usr) => ({
           ...usr,
@@ -579,6 +584,7 @@ function buildOfflineDashboard(user) {
       user: users.find((u) => u._id === l.user) ? { username: users.find((u) => u._id === l.user).username } : null
     }));
     dashboardData.allUsers = users;
+    dashboardData.allSongs = allSongs;
     dashboardData.pendingList = allSongs.filter((s) => s.status === 'pending');
   }
 
