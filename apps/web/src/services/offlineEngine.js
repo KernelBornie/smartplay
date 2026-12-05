@@ -11,8 +11,23 @@ const CREDS_KEY = 'smartplay_offline_creds_v1';
 const PLANS_KEY = 'smartplay_offline_plans_v1';
 const ALL_SONGS_KEY = 'smartplay_offline_all_songs_v1';
 const STREAM_LOGS_KEY = 'smartplay_offline_stream_logs_v1';
+const ACTIVITY_LOGS_KEY = 'smartplay_offline_activity_logs_v1';
+const APP_SETTINGS_KEY = 'smartplay_offline_settings_v1';
 const SYNC_QUEUE_KEY = 'smartplay_sync_queue_v1';
 const LAST_SYNC_KEY = 'smartplay_last_sync_v1';
+
+const DEFAULT_APP_SETTINGS = {
+  siteName: 'SmartPlay',
+  announcementBanner: '',
+  allowRegistration: true,
+  allowUploads: true,
+  autoApproveSongs: false,
+  maintenanceMode: false,
+  streamRate: 0.004,
+  downloadRate: 0.5,
+  maxUploadSizeMB: 50,
+  updatedAt: new Date().toISOString()
+};
 
 const FREE_PLAN_ID = '650000000000000000000001';
 const PREMIUM_PLAN_ID = '650000000000000000000002';
@@ -178,9 +193,74 @@ function ensureInitialized() {
     writeJSON(ALL_SONGS_KEY, seeded);
     saveCatalogCache(seeded.filter((s) => s.status === 'approved'));
   }
+  const settings = readJSON(APP_SETTINGS_KEY, null);
+  if (!settings || typeof settings !== 'object') {
+    writeJSON(APP_SETTINGS_KEY, DEFAULT_APP_SETTINGS);
+  }
+  const activity = readJSON(ACTIVITY_LOGS_KEY, null);
+  if (!Array.isArray(activity)) {
+    const seededSongs = readJSON(ALL_SONGS_KEY, FALLBACK_SONGS);
+    const initialLogs = [];
+    if (seededSongs[0]) {
+      initialLogs.push({
+        _id: genId('act'),
+        action: 'song_approved',
+        category: 'songs',
+        targetType: 'song',
+        targetId: seededSongs[0]._id,
+        targetTitle: seededSongs[0].title,
+        actorId: '650000000000000000000101',
+        actorEmail: 'bornface@smartplay.com',
+        actorName: 'Bornface Kangombe',
+        details: `Approved track "${seededSongs[0].title}" by ${seededSongs[0].artistName || 'Slick Bowy'}`,
+        createdAt: new Date(Date.now() - 1800000).toISOString()
+      });
+    }
+    initialLogs.push({
+      _id: genId('act'),
+      action: 'settings_updated',
+      category: 'settings',
+      targetType: 'settings',
+      targetId: 'global',
+      targetTitle: 'Platform Settings',
+      actorId: '650000000000000000000101',
+      actorEmail: 'bornface@smartplay.com',
+      actorName: 'Bornface Kangombe',
+      details: 'Initialized SmartPlay platform configuration',
+      createdAt: new Date(Date.now() - 7200000).toISOString()
+    });
+    writeJSON(ACTIVITY_LOGS_KEY, initialLogs);
+  }
 }
 
 ensureInitialized();
+
+export function getAppSettingsOffline() {
+  ensureInitialized();
+  return { ...DEFAULT_APP_SETTINGS, ...(readJSON(APP_SETTINGS_KEY, DEFAULT_APP_SETTINGS) || {}) };
+}
+
+function logOfflineActivity({ action, category = 'system', targetType = 'system', targetId = '', targetTitle = '', actor = null, details = '' }) {
+  ensureInitialized();
+  const currentActor = actor || getCurrentOfflineUser();
+  const logs = readJSON(ACTIVITY_LOGS_KEY, []);
+  const entry = {
+    _id: genId('act'),
+    action,
+    category,
+    targetType,
+    targetId: String(targetId || ''),
+    targetTitle: String(targetTitle || ''),
+    actorId: String(currentActor?._id || currentActor?.id || ''),
+    actorEmail: currentActor?.email || '',
+    actorName: currentActor?.username || (currentActor?.email ? currentActor.email.split('@')[0] : 'Admin'),
+    details,
+    createdAt: new Date().toISOString()
+  };
+  const next = [entry, ...logs].slice(0, 250);
+  writeJSON(ACTIVITY_LOGS_KEY, next);
+  return entry;
+}
 
 export function getStoredToken() {
   return localStorage.getItem('token') || sessionStorage.getItem('token') || null;
@@ -413,6 +493,20 @@ export function hydrateFromOnlineResponse(url, method, data) {
         }));
         writeJSON(USERS_KEY, normalized);
       }
+      if (Array.isArray(payload.activityLogs)) {
+        writeJSON(ACTIVITY_LOGS_KEY, payload.activityLogs);
+      }
+      if (payload.settings && typeof payload.settings === 'object') {
+        writeJSON(APP_SETTINGS_KEY, { ...DEFAULT_APP_SETTINGS, ...payload.settings });
+      }
+    } else if (cleanUrl === '/admin/activity-logs' && Array.isArray(payload)) {
+      writeJSON(ACTIVITY_LOGS_KEY, payload);
+    } else if ((cleanUrl === '/admin/settings' || cleanUrl === '/admin/public-settings') && payload && typeof payload === 'object') {
+      const merged = { ...DEFAULT_APP_SETTINGS, ...payload };
+      writeJSON(APP_SETTINGS_KEY, merged);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('smartplay:settings-updated', { detail: merged }));
+      }
     }
   } catch {}
 }
@@ -424,7 +518,8 @@ export function recordOfflineStreamOrDownload(songId, type = 'stream') {
   const idx = songs.findIndex((s) => s._id === songId);
   if (idx === -1) return;
 
-  const rate = type === 'download' ? 0.50 : 0.004;
+  const settings = getAppSettingsOffline();
+  const rate = type === 'download' ? Number(settings.downloadRate ?? 0.50) : Number(settings.streamRate ?? 0.004);
   const song = { ...songs[idx] };
   if (type === 'download') {
     song.downloads = (song.downloads || 0) + 1;
@@ -468,6 +563,12 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
   const currentUser = getCurrentOfflineUser();
   if (!currentUser) throw makeHttpError(401, 'Please login to upload');
 
+  const settings = getAppSettingsOffline();
+  if (settings.allowUploads === false && currentUser.role !== 'admin') {
+    throw makeHttpError(403, 'Uploads are currently disabled by an administrator.');
+  }
+
+  const initialStatus = settings.autoApproveSongs || currentUser.role === 'admin' ? 'approved' : 'pending';
   const songId = genId('off_song');
   const song = {
     _id: songId,
@@ -478,12 +579,12 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
     album: (album || '').trim(),
     fileUrl: '',
     coverImage: coverDataUrl || '',
-    status: currentUser.role === 'admin' ? 'approved' : 'pending',
+    status: initialStatus,
     plays: 0,
     downloads: 0,
     revenue: 0,
     price: 0.99,
-    streamPrice: 0.004,
+    streamPrice: Number(settings.streamRate ?? 0.004),
     duration: 0,
     mimeType: file.type || 'audio/mpeg',
     fileName: file.name,
@@ -494,6 +595,16 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
   await saveAudioBlobOffline(song, file);
   const songs = getAllOfflineSongs();
   saveAllOfflineSongs([song, ...songs]);
+
+  logOfflineActivity({
+    action: initialStatus === 'approved' ? 'song_approved' : 'song_uploaded',
+    category: 'songs',
+    targetType: 'song',
+    targetId: song._id,
+    targetTitle: song.title,
+    actor: currentUser,
+    details: `${currentUser.username || 'Artist'} uploaded "${song.title}" offline (${initialStatus})`
+  });
 
   enqueueSyncAction({
     type: 'UPLOAD_SONG',
@@ -586,6 +697,8 @@ function buildOfflineDashboard(user) {
     dashboardData.allUsers = users;
     dashboardData.allSongs = allSongs;
     dashboardData.pendingList = allSongs.filter((s) => s.status === 'pending');
+    dashboardData.activityLogs = readJSON(ACTIVITY_LOGS_KEY, []).slice(0, 100);
+    dashboardData.settings = getAppSettingsOffline();
   }
 
   return dashboardData;
@@ -651,6 +764,10 @@ export async function handleOfflineRequest(config) {
   }
 
   if (path === '/auth/register' && method === 'POST') {
+    const settings = getAppSettingsOffline();
+    if (settings.allowRegistration === false) {
+      throw makeHttpError(403, 'New registrations are currently disabled by an administrator.');
+    }
     const username = (body.username || '').trim();
     const email = (body.email || '').trim().toLowerCase();
     const password = body.password || '';
@@ -682,6 +799,16 @@ export async function handleOfflineRequest(config) {
     const creds = readJSON(CREDS_KEY, {});
     creds[email] = hashLocalSecret(password);
     writeJSON(CREDS_KEY, creds);
+
+    logOfflineActivity({
+      action: 'user_registered',
+      category: 'users',
+      targetType: 'user',
+      targetId: newUser._id,
+      targetTitle: newUser.username,
+      actor: newUser,
+      details: `New ${newUser.role} account registered offline: ${newUser.username} (${newUser.email})`
+    });
 
     enqueueSyncAction({
       type: 'REGISTER_USER',
@@ -911,6 +1038,15 @@ export async function handleOfflineRequest(config) {
     if (idx === -1) throw makeHttpError(404, 'Song not found');
     songs[idx] = { ...songs[idx], status: 'approved' };
     saveAllOfflineSongs(songs);
+    logOfflineActivity({
+      action: 'song_approved',
+      category: 'songs',
+      targetType: 'song',
+      targetId: songs[idx]._id,
+      targetTitle: songs[idx].title,
+      actor: user,
+      details: `Approved track "${songs[idx].title}" by ${songs[idx].artistName || 'Unknown Artist'}`
+    });
     if (!String(body.songId).startsWith('off_')) {
       enqueueSyncAction({ type: 'ADMIN_APPROVE_SONG', payload: { songId: body.songId } });
     }
@@ -922,9 +1058,11 @@ export async function handleOfflineRequest(config) {
     if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
     const songs = getAllOfflineSongs();
     let approvedCount = 0;
+    const titles = [];
     const updated = songs.map((s) => {
       if (s.status === 'pending') {
         approvedCount += 1;
+        titles.push(s.title);
         if (!String(s._id).startsWith('off_')) {
           enqueueSyncAction({ type: 'ADMIN_APPROVE_SONG', payload: { songId: s._id } });
         }
@@ -933,6 +1071,17 @@ export async function handleOfflineRequest(config) {
       return s;
     });
     saveAllOfflineSongs(updated);
+    if (approvedCount > 0) {
+      logOfflineActivity({
+        action: 'songs_bulk_approved',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${approvedCount} pending tracks`,
+        actor: user,
+        details: `Approved all ${approvedCount} pending ${approvedCount === 1 ? 'track' : 'tracks'}: ${titles.slice(0, 5).join(', ')}`
+      });
+    }
     return ok({ success: true, approvedCount });
   }
 
@@ -944,8 +1093,46 @@ export async function handleOfflineRequest(config) {
     if (idx === -1) throw makeHttpError(404, 'Song not found');
     songs[idx] = { ...songs[idx], status: 'rejected' };
     saveAllOfflineSongs(songs);
+    logOfflineActivity({
+      action: 'song_rejected',
+      category: 'songs',
+      targetType: 'song',
+      targetId: songs[idx]._id,
+      targetTitle: songs[idx].title,
+      actor: user,
+      details: `Rejected track "${songs[idx].title}" by ${songs[idx].artistName || 'Unknown Artist'}${body.reason ? ` (${body.reason})` : ''}`
+    });
     if (!String(body.songId).startsWith('off_')) {
       enqueueSyncAction({ type: 'ADMIN_REJECT_SONG', payload: { songId: body.songId } });
+    }
+    return ok({ success: true, data: songs[idx] });
+  }
+
+  if (path.startsWith('/admin/songs/') && method === 'PUT') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const id = path.split('/').pop();
+    const songs = getAllOfflineSongs();
+    const idx = songs.findIndex((s) => s._id === id);
+    if (idx === -1) throw makeHttpError(404, 'Song not found');
+    const allowed = ['title', 'artistName', 'genre', 'album', 'status'];
+    const updates = {};
+    allowed.forEach((k) => {
+      if (body[k] !== undefined) updates[k] = typeof body[k] === 'string' ? body[k].trim() : body[k];
+    });
+    songs[idx] = { ...songs[idx], ...updates };
+    saveAllOfflineSongs(songs);
+    logOfflineActivity({
+      action: 'song_updated',
+      category: 'songs',
+      targetType: 'song',
+      targetId: songs[idx]._id,
+      targetTitle: songs[idx].title,
+      actor: user,
+      details: `Updated metadata/status for "${songs[idx].title}"`
+    });
+    if (!String(id).startsWith('off_')) {
+      enqueueSyncAction({ type: 'ADMIN_UPDATE_SONG', payload: { songId: id, updates } });
     }
     return ok({ success: true, data: songs[idx] });
   }
@@ -955,9 +1142,19 @@ export async function handleOfflineRequest(config) {
     if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
     const id = path.split('/').pop();
     const songs = getAllOfflineSongs();
+    const target = songs.find((s) => s._id === id);
     const filtered = songs.filter((s) => s._id !== id);
     if (filtered.length === songs.length) throw makeHttpError(404, 'Song not found');
     saveAllOfflineSongs(filtered);
+    logOfflineActivity({
+      action: 'song_deleted',
+      category: 'songs',
+      targetType: 'song',
+      targetId: id,
+      targetTitle: target?.title || id,
+      actor: user,
+      details: `Deleted track "${target?.title || id}" by ${target?.artistName || 'Unknown Artist'}`
+    });
     if (!String(id).startsWith('off_')) {
       enqueueSyncAction({ type: 'ADMIN_DELETE_SONG', payload: { songId: id } });
     }
@@ -973,6 +1170,15 @@ export async function handleOfflineRequest(config) {
     if (idx === -1) throw makeHttpError(404, 'User not found');
     users[idx] = { ...users[idx], frozen: !users[idx].frozen };
     writeJSON(USERS_KEY, users);
+    logOfflineActivity({
+      action: users[idx].frozen ? 'user_frozen' : 'user_unfrozen',
+      category: 'users',
+      targetType: 'user',
+      targetId: users[idx]._id,
+      targetTitle: users[idx].username || users[idx].email,
+      actor: user,
+      details: `${users[idx].frozen ? 'Froze' : 'Unfroze'} user account ${users[idx].username || users[idx].email}`
+    });
     enqueueSyncAction({ type: 'ADMIN_FREEZE_USER', payload: { userId: id } });
     return ok({ success: true, data: users[idx] });
   }
@@ -984,10 +1190,101 @@ export async function handleOfflineRequest(config) {
     const users = readJSON(USERS_KEY, DEFAULT_USERS);
     const idx = users.findIndex((u) => u._id === id);
     if (idx === -1) throw makeHttpError(404, 'User not found');
+    const prevRole = users[idx].role;
     users[idx] = { ...users[idx], ...body };
     writeJSON(USERS_KEY, users);
+    logOfflineActivity({
+      action: body.role && body.role !== prevRole ? 'user_role_updated' : 'user_updated',
+      category: 'users',
+      targetType: 'user',
+      targetId: users[idx]._id,
+      targetTitle: users[idx].username || users[idx].email,
+      actor: user,
+      details: body.role && body.role !== prevRole
+        ? `Changed role for ${users[idx].username || users[idx].email} from ${prevRole} to ${body.role}`
+        : `Updated account details for ${users[idx].username || users[idx].email}`
+    });
     enqueueSyncAction({ type: 'ADMIN_UPDATE_USER', payload: { userId: id, updates: body } });
     return ok({ success: true, data: users[idx] });
+  }
+
+  if (path.startsWith('/admin/users/') && method === 'DELETE') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const id = path.split('/').pop();
+    if (String(id) === String(user._id)) throw makeHttpError(400, 'You cannot delete your own administrator account');
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const target = users.find((u) => u._id === id);
+    const filtered = users.filter((u) => u._id !== id);
+    if (filtered.length === users.length) throw makeHttpError(404, 'User not found');
+    writeJSON(USERS_KEY, filtered);
+    logOfflineActivity({
+      action: 'user_deleted',
+      category: 'users',
+      targetType: 'user',
+      targetId: id,
+      targetTitle: target?.username || target?.email || id,
+      actor: user,
+      details: `Deleted user ${target?.username || target?.email || id}`
+    });
+    enqueueSyncAction({ type: 'ADMIN_DELETE_USER', payload: { userId: id } });
+    return ok({ success: true, message: 'User deleted' });
+  }
+
+  if (path === '/admin/activity-logs' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const category = query.category;
+    const limit = Math.min(200, Math.max(1, parseInt(query.limit, 10) || 100));
+    const logs = readJSON(ACTIVITY_LOGS_KEY, []);
+    const filtered = category && category !== 'all' ? logs.filter((l) => l.category === category) : logs;
+    return ok({ success: true, data: filtered.slice(0, limit) });
+  }
+
+  if (path === '/admin/public-settings' && method === 'GET') {
+    return ok({ success: true, data: getAppSettingsOffline() });
+  }
+
+  if (path === '/admin/settings' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    return ok({ success: true, data: getAppSettingsOffline() });
+  }
+
+  if (path === '/admin/settings' && method === 'PUT') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const current = getAppSettingsOffline();
+    const next = {
+      ...current,
+      ...(typeof body.siteName === 'string' && body.siteName.trim() ? { siteName: body.siteName.trim().slice(0, 60) } : {}),
+      ...(typeof body.announcementBanner === 'string' ? { announcementBanner: body.announcementBanner.trim().slice(0, 240) } : {}),
+      ...(typeof body.allowRegistration === 'boolean' ? { allowRegistration: body.allowRegistration } : {}),
+      ...(typeof body.allowUploads === 'boolean' ? { allowUploads: body.allowUploads } : {}),
+      ...(typeof body.autoApproveSongs === 'boolean' ? { autoApproveSongs: body.autoApproveSongs } : {}),
+      ...(typeof body.maintenanceMode === 'boolean' ? { maintenanceMode: body.maintenanceMode } : {}),
+      ...(body.streamRate !== undefined && !Number.isNaN(Number(body.streamRate)) ? { streamRate: Math.max(0, Number(body.streamRate)) } : {}),
+      ...(body.downloadRate !== undefined && !Number.isNaN(Number(body.downloadRate)) ? { downloadRate: Math.max(0, Number(body.downloadRate)) } : {}),
+      ...(body.maxUploadSizeMB !== undefined && !Number.isNaN(Number(body.maxUploadSizeMB))
+        ? { maxUploadSizeMB: Math.max(1, Math.min(200, Math.round(Number(body.maxUploadSizeMB)))) }
+        : {}),
+      updatedAt: new Date().toISOString()
+    };
+    writeJSON(APP_SETTINGS_KEY, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:settings-updated', { detail: next }));
+    }
+    logOfflineActivity({
+      action: 'settings_updated',
+      category: 'settings',
+      targetType: 'settings',
+      targetId: 'global',
+      targetTitle: 'Platform Settings',
+      actor: user,
+      details: `Updated settings (site: "${next.siteName}", uploads: ${next.allowUploads ? 'on' : 'off'}, autoApprove: ${next.autoApproveSongs ? 'on' : 'off'}, maintenance: ${next.maintenanceMode ? 'on' : 'off'})`
+    });
+    enqueueSyncAction({ type: 'ADMIN_UPDATE_SETTINGS', payload: next });
+    return ok({ success: true, data: next });
   }
 
   throw makeHttpError(503, 'Offline fallback unavailable for this action');
@@ -1038,6 +1335,9 @@ export async function flushSyncQueue(apiClient) {
         } else if (item.type === 'ADMIN_REJECT_SONG') {
           await apiClient.post('/admin/reject-song', item.payload);
           syncedCount += 1;
+        } else if (item.type === 'ADMIN_UPDATE_SONG') {
+          await apiClient.put(`/admin/songs/${item.payload.songId}`, item.payload.updates);
+          syncedCount += 1;
         } else if (item.type === 'ADMIN_DELETE_SONG') {
           await apiClient.delete(`/admin/songs/${item.payload.songId}`);
           syncedCount += 1;
@@ -1046,6 +1346,12 @@ export async function flushSyncQueue(apiClient) {
           syncedCount += 1;
         } else if (item.type === 'ADMIN_UPDATE_USER') {
           await apiClient.put(`/admin/users/${item.payload.userId}`, item.payload.updates);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_DELETE_USER') {
+          await apiClient.delete(`/admin/users/${item.payload.userId}`);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_UPDATE_SETTINGS') {
+          await apiClient.put('/admin/settings', item.payload);
           syncedCount += 1;
         }
       } catch (err) {

@@ -8,6 +8,8 @@ const fs = require('fs');
 const { logger, isDBConnected } = require('@smartplay/shared');
 const User = require('../../../../database/models/User');
 const Plan = require('../../../../database/models/Plan');
+const ActivityLog = require('../../../../database/models/ActivityLog');
+const AppSetting = require('../../../../database/models/AppSetting');
 const mockStore = require('../../../../database/mockStore');
 
 const profilesDir = process.env.VERCEL
@@ -31,6 +33,13 @@ const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
 // ─── Register ───
 router.post('/register', async (req, res, next) => {
   try {
+    const settings = !isDBConnected()
+      ? mockStore.appSettings
+      : (await AppSetting.findOne({ key: 'global' }).lean()) || mockStore.appSettings;
+    if (settings.allowRegistration === false) {
+      return res.status(403).json({ success: false, error: { message: 'New registrations are currently disabled by an administrator.' } });
+    }
+
     const { username, email, password, role } = req.body;
     if (!username || !email || !password) {
       return res.status(400).json({ success: false, error: { message: 'Username, email, and password are required' } });
@@ -59,6 +68,15 @@ router.post('/register', async (req, res, next) => {
         createdAt: new Date()
       };
       mockStore.users.push(user);
+      mockStore.recordActivityLog({
+        action: 'user_registered',
+        category: 'users',
+        targetType: 'user',
+        targetId: user._id,
+        targetTitle: user.username,
+        actor: { id: user._id, email: user.email, username: user.username },
+        details: `New ${user.role} account registered: ${user.username} (${user.email})`
+      });
       const token = jwt.sign({ id: user._id, email: user.email, role: user.role }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
       logger.info('User registered (in-memory)', { userId: user._id });
       return res.status(201).json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role } } });
@@ -67,6 +85,17 @@ router.post('/register', async (req, res, next) => {
     const existing = await User.findOne({ email });
     if (existing) return res.status(409).json({ success: false, error: { message: 'Email already registered' } });
     const user = await User.create({ username, email, password, role: role || 'listener' });
+    await ActivityLog.create({
+      action: 'user_registered',
+      category: 'users',
+      targetType: 'user',
+      targetId: String(user._id),
+      targetTitle: user.username,
+      actorId: String(user._id),
+      actorEmail: user.email,
+      actorName: user.username,
+      details: `New ${user.role} account registered: ${user.username} (${user.email})`
+    }).catch(() => {});
     const token = jwt.sign({ id: user._id, email: user.email, role: user.role }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
     logger.info('User registered', { userId: user._id });
     res.status(201).json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role } } });

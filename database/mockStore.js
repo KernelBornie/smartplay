@@ -306,12 +306,125 @@ function sanitizeUser(user, populatePlan = false) {
   return copy;
 }
 
+const appSettings = {
+  siteName: 'SmartPlay',
+  announcementBanner: '',
+  allowRegistration: true,
+  allowUploads: true,
+  autoApproveSongs: false,
+  maintenanceMode: false,
+  streamRate: 0.004,
+  downloadRate: 0.5,
+  maxUploadSizeMB: 50,
+  updatedAt: new Date().toISOString()
+};
+
+function updateAppSettings(updates = {}) {
+  if (typeof updates.siteName === 'string' && updates.siteName.trim()) {
+    appSettings.siteName = updates.siteName.trim().slice(0, 60);
+  }
+  if (typeof updates.announcementBanner === 'string') {
+    appSettings.announcementBanner = updates.announcementBanner.trim().slice(0, 240);
+  }
+  if (typeof updates.allowRegistration === 'boolean') appSettings.allowRegistration = updates.allowRegistration;
+  if (typeof updates.allowUploads === 'boolean') appSettings.allowUploads = updates.allowUploads;
+  if (typeof updates.autoApproveSongs === 'boolean') appSettings.autoApproveSongs = updates.autoApproveSongs;
+  if (typeof updates.maintenanceMode === 'boolean') appSettings.maintenanceMode = updates.maintenanceMode;
+  if (updates.streamRate !== undefined && !Number.isNaN(Number(updates.streamRate))) {
+    appSettings.streamRate = Math.max(0, Number(updates.streamRate));
+  }
+  if (updates.downloadRate !== undefined && !Number.isNaN(Number(updates.downloadRate))) {
+    appSettings.downloadRate = Math.max(0, Number(updates.downloadRate));
+  }
+  if (updates.maxUploadSizeMB !== undefined && !Number.isNaN(Number(updates.maxUploadSizeMB))) {
+    appSettings.maxUploadSizeMB = Math.max(1, Math.min(200, Math.round(Number(updates.maxUploadSizeMB))));
+  }
+  appSettings.updatedAt = new Date().toISOString();
+  return { ...appSettings };
+}
+
+const activityLogs = [
+  {
+    _id: genId(),
+    action: 'song_approved',
+    category: 'songs',
+    targetType: 'song',
+    targetId: featuredUploads[0]._id,
+    targetTitle: featuredUploads[0].title,
+    actorId: adminId,
+    actorEmail: 'bornface@smartplay.com',
+    actorName: 'Bornface Kangombe',
+    details: `Approved track "${featuredUploads[0].title}" by ${featuredUploads[0].artistName}`,
+    createdAt: new Date(Date.now() - 1800000).toISOString()
+  },
+  {
+    _id: genId(),
+    action: 'song_approved',
+    category: 'songs',
+    targetType: 'song',
+    targetId: featuredUploads[1]._id,
+    targetTitle: featuredUploads[1].title,
+    actorId: adminId,
+    actorEmail: 'bornface@smartplay.com',
+    actorName: 'Bornface Kangombe',
+    details: `Approved track "${featuredUploads[1].title}" by ${featuredUploads[1].artistName}`,
+    createdAt: new Date(Date.now() - 3600000).toISOString()
+  },
+  {
+    _id: genId(),
+    action: 'settings_updated',
+    category: 'settings',
+    targetType: 'settings',
+    targetId: 'global',
+    targetTitle: 'Platform Settings',
+    actorId: adminId,
+    actorEmail: 'bornface@smartplay.com',
+    actorName: 'Bornface Kangombe',
+    details: 'Initialized SmartPlay platform configuration',
+    createdAt: new Date(Date.now() - 7200000).toISOString()
+  }
+];
+
+function recordActivityLog({
+  action,
+  category = 'system',
+  targetType = 'system',
+  targetId = '',
+  targetTitle = '',
+  actor = null,
+  details = ''
+}) {
+  const actorUser = actor?.id ? users.find(u => u._id === actor.id) : null;
+  const entry = {
+    _id: genId(),
+    action,
+    category,
+    targetType,
+    targetId: String(targetId || ''),
+    targetTitle: String(targetTitle || ''),
+    actorId: String(actor?.id || actor?._id || ''),
+    actorEmail: actor?.email || actorUser?.email || '',
+    actorName: actor?.username || actorUser?.username || (actor?.email ? actor.email.split('@')[0] : 'Admin'),
+    details,
+    createdAt: new Date().toISOString()
+  };
+  activityLogs.unshift(entry);
+  if (activityLogs.length > 250) {
+    activityLogs.length = 250;
+  }
+  return entry;
+}
+
 module.exports = {
   genId,
   plans,
   users,
   songs,
   streamLogs,
+  appSettings,
+  updateAppSettings,
+  activityLogs,
+  recordActivityLog,
   findSongById,
   getDemoAudioBuffer,
   sanitizeUser

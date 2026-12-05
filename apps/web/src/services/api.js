@@ -22,7 +22,8 @@ api.interceptors.request.use((config) => {
   const isLocalSongAction =
     ((config.url?.includes('/admin/approve-song') || config.url?.includes('/admin/reject-song')) &&
       String(config.data?.songId || '').startsWith('off_')) ||
-    (config.url?.startsWith('/admin/songs/off_') && config.method?.toLowerCase() === 'delete');
+    (config.url?.startsWith('/admin/songs/off_') &&
+      (config.method?.toLowerCase() === 'delete' || config.method?.toLowerCase() === 'put'));
 
   if (isOffline || isOfflineToken || isLocalSongAction) {
     config.adapter = () => handleOfflineRequest(config);

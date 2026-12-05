@@ -5,6 +5,9 @@ import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { resolveAssetUrl } from '../config';
 import { handleOfflineRequest } from '../services/offlineEngine';
+import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel } from '../components/AdminPanels';
+
+const GENRES = ['rock', 'pop', 'hip-hop', 'jazz', 'electronic', 'r&b', 'country', 'chill', 'coding', 'workout', 'worship', 'party', 'other'];
 
 export default function Admin() {
   const { user } = useAuth();
@@ -12,10 +15,15 @@ export default function Admin() {
   const [dashboard, setDashboard] = useState(null);
   const [songs, setSongs] = useState([]);
   const [users, setUsers] = useState([]);
+  const [activityLogs, setActivityLogs] = useState([]);
+  const [appSettings, setAppSettings] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'songs' | 'users' | 'analytics'
+  const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'songs' | 'users' | 'activity' | 'settings' | 'analytics'
+  const [songSearch, setSongSearch] = useState('');
+  const [editingSong, setEditingSong] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
@@ -42,25 +50,35 @@ export default function Admin() {
     setLoading(true);
     setError('');
     try {
-      const [dashRes, songsRes, usersRes] = await Promise.all([
+      const [dashRes, songsRes, usersRes, logsRes, settingsRes] = await Promise.all([
         api.get('/admin/dashboard'),
         api.get('/admin/songs'),
-        api.get('/admin/users')
+        api.get('/admin/users'),
+        api.get('/admin/activity-logs').catch(() => ({ data: { data: null } })),
+        api.get('/admin/settings').catch(() => ({ data: { data: null } }))
       ]);
-      setDashboard(dashRes.data?.data || null);
+      const dash = dashRes.data?.data || null;
+      setDashboard(dash);
       setSongs(mergeWithOfflineSongs(songsRes.data?.data || []));
       setUsers(usersRes.data?.data || []);
+      setActivityLogs(logsRes.data?.data || dash?.activityLogs || []);
+      setAppSettings(settingsRes.data?.data || dash?.settings || null);
     } catch (err) {
       // Defensive local offline fallback so Admin Console always loads even if network/token/server fails
       try {
-        const [dashRes, songsRes, usersRes] = await Promise.all([
+        const [dashRes, songsRes, usersRes, logsRes, settingsRes] = await Promise.all([
           handleOfflineRequest({ method: 'get', url: '/admin/dashboard' }),
           handleOfflineRequest({ method: 'get', url: '/admin/songs' }),
-          handleOfflineRequest({ method: 'get', url: '/admin/users' })
+          handleOfflineRequest({ method: 'get', url: '/admin/users' }),
+          handleOfflineRequest({ method: 'get', url: '/admin/activity-logs' }),
+          handleOfflineRequest({ method: 'get', url: '/admin/settings' })
         ]);
-        setDashboard(dashRes.data?.data || null);
+        const dash = dashRes.data?.data || null;
+        setDashboard(dash);
         setSongs(songsRes.data?.data || []);
         setUsers(usersRes.data?.data || []);
+        setActivityLogs(logsRes.data?.data || dash?.activityLogs || []);
+        setAppSettings(settingsRes.data?.data || dash?.settings || null);
         setError('');
       } catch {
         setError(err.response?.data?.error?.message || 'Failed to load admin data');
@@ -98,6 +116,30 @@ export default function Admin() {
     }
   };
 
+  const handleSaveSongEdit = async (e) => {
+    e.preventDefault();
+    if (!editingSong) return;
+    setBusyId(editingSong._id);
+    setError('');
+    setNotice('');
+    try {
+      await api.put(`/admin/songs/${editingSong._id}`, {
+        title: editingSong.title,
+        artistName: editingSong.artistName,
+        genre: editingSong.genre,
+        album: editingSong.album,
+        status: editingSong.status
+      });
+      setNotice(`Updated "${editingSong.title}".`);
+      setEditingSong(null);
+      await loadAdminData();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Could not update song');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleApproveAllPending = async () => {
     const pending = songs.filter((s) => s.status === 'pending');
     if (pending.length === 0) return;
@@ -122,8 +164,12 @@ export default function Admin() {
 
   const handleToggleFreeze = async (userId) => {
     setBusyId(userId);
+    setError('');
+    setNotice('');
     try {
-      await api.post(`/admin/users/${userId}/freeze`);
+      const res = await api.post(`/admin/users/${userId}/freeze`);
+      const updated = res.data?.data;
+      setNotice(updated?.frozen ? `Froze ${updated.username || 'user'}.` : `Unfroze ${updated?.username || 'user'}.`);
       await loadAdminData();
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Could not update user');
@@ -134,13 +180,49 @@ export default function Admin() {
 
   const handleRoleChange = async (userId, role) => {
     setBusyId(userId);
+    setError('');
+    setNotice('');
     try {
       await api.put(`/admin/users/${userId}`, { role });
+      setNotice(`Updated user role to ${role}.`);
       await loadAdminData();
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Could not update user role');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleDeleteUser = async (userId) => {
+    setBusyId(userId);
+    setError('');
+    setNotice('');
+    try {
+      await api.delete(`/admin/users/${userId}`);
+      setNotice('User account deleted.');
+      await loadAdminData();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Could not delete user');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveSettings = async (nextSettings) => {
+    setSavingSettings(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.put('/admin/settings', nextSettings);
+      const saved = res.data?.data || nextSettings;
+      setAppSettings(saved);
+      window.dispatchEvent(new CustomEvent('smartplay:settings-updated', { detail: saved }));
+      setNotice('Platform settings saved successfully!');
+      await loadAdminData();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Failed to save settings');
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -185,7 +267,7 @@ export default function Admin() {
   const rejectedSongs = songs.filter((s) => s.status === 'rejected');
 
   const stats = {
-    totalUsers: dashboard?.stats?.totalUsers ?? users.length,
+    totalUsers: users.length || dashboard?.stats?.totalUsers || 0,
     approvedSongs: approvedSongs.length,
     pendingSongs: pendingSongs.length,
     totalStreams: dashboard?.stats?.totalStreams ?? songs.reduce((a, s) => a + (s.plays || 0), 0),
@@ -194,7 +276,7 @@ export default function Admin() {
   };
 
   const isSongTab = activeTab === 'pending' || activeTab === 'approved' || activeTab === 'rejected' || activeTab === 'songs';
-  const displayedSongs =
+  const baseSongs =
     activeTab === 'pending'
       ? pendingSongs
       : activeTab === 'approved'
@@ -202,13 +284,21 @@ export default function Admin() {
         : activeTab === 'rejected'
           ? rejectedSongs
           : songs;
+  const qSong = songSearch.trim().toLowerCase();
+  const displayedSongs = qSong
+    ? baseSongs.filter((s) =>
+        (s.title || '').toLowerCase().includes(qSong) ||
+        (s.artistName || s.artist?.username || '').toLowerCase().includes(qSong) ||
+        (s.genre || '').toLowerCase().includes(qSong)
+      )
+    : baseSongs;
 
   return (
     <div style={{ color: '#fff', maxWidth: '1100px', margin: '0 auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '24px' }}>
         <div>
           <h2 style={{ fontSize: '28px', marginBottom: '4px' }}>Admin Console</h2>
-          <p style={{ color: '#888' }}>Approve uploaded tracks, manage users, and monitor platform revenue</p>
+          <p style={{ color: '#888' }}>Approve uploaded tracks, manage users and songs, inspect activity logs, and configure app settings</p>
         </div>
         <button
           onClick={loadAdminData}
@@ -248,7 +338,7 @@ export default function Admin() {
         ))}
       </div>
 
-      {/* Filter Tabs: Pending / Approved / Rejected / All Songs / Users / Analytics */}
+      {/* Filter Tabs */}
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
         {[
           { id: 'pending', label: `⏳ Pending (${pendingSongs.length})` },
@@ -256,6 +346,8 @@ export default function Admin() {
           { id: 'rejected', label: `✕ Rejected (${rejectedSongs.length})` },
           { id: 'songs', label: `🎵 All Songs (${songs.length})` },
           { id: 'users', label: `👥 Users (${users.length})` },
+          { id: 'activity', label: `📜 Activity Log (${activityLogs.length})` },
+          { id: 'settings', label: '⚙️ Settings' },
           { id: 'analytics', label: '📊 Analytics' }
         ].map((tab) => (
           <button
@@ -281,8 +373,15 @@ export default function Admin() {
         <p style={{ color: '#888' }}>Loading admin console...</p>
       ) : isSongTab ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {activeTab === 'pending' && pendingSongs.length > 0 && (
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '4px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '4px' }}>
+            <input
+              type="text"
+              placeholder="Search tracks by title, artist, or genre..."
+              value={songSearch}
+              onChange={(e) => setSongSearch(e.target.value)}
+              style={{ flex: '1 1 240px', maxWidth: '420px', padding: '9px 14px', background: '#141414', border: '1px solid #2b2b2b', borderRadius: '10px', color: '#fff', fontSize: '13px' }}
+            />
+            {activeTab === 'pending' && pendingSongs.length > 0 && (
               <button
                 onClick={handleApproveAllPending}
                 disabled={busyId === 'ALL'}
@@ -299,8 +398,83 @@ export default function Admin() {
               >
                 {busyId === 'ALL' ? 'Approving...' : `✓ Approve All Pending (${pendingSongs.length})`}
               </button>
-            </div>
+            )}
+          </div>
+
+          {editingSong && (
+            <form
+              onSubmit={handleSaveSongEdit}
+              style={{
+                background: '#161b18',
+                border: '1px solid #1db95466',
+                borderRadius: '12px',
+                padding: '16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>Edit Track Metadata</strong>
+                <button
+                  type="button"
+                  onClick={() => setEditingSong(null)}
+                  style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: '13px' }}
+                >
+                  ✕ Cancel
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                <input
+                  type="text"
+                  placeholder="Title"
+                  value={editingSong.title || ''}
+                  onChange={(e) => setEditingSong({ ...editingSong, title: e.target.value })}
+                  required
+                />
+                <input
+                  type="text"
+                  placeholder="Artist Name"
+                  value={editingSong.artistName || ''}
+                  onChange={(e) => setEditingSong({ ...editingSong, artistName: e.target.value })}
+                />
+                <input
+                  type="text"
+                  placeholder="Album"
+                  value={editingSong.album || ''}
+                  onChange={(e) => setEditingSong({ ...editingSong, album: e.target.value })}
+                />
+                <select
+                  value={editingSong.genre || 'other'}
+                  onChange={(e) => setEditingSong({ ...editingSong, genre: e.target.value })}
+                  style={{ padding: '10px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}
+                >
+                  {GENRES.map((g) => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
+                </select>
+                <select
+                  value={editingSong.status || 'approved'}
+                  onChange={(e) => setEditingSong({ ...editingSong, status: e.target.value })}
+                  style={{ padding: '10px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}
+                >
+                  <option value="pending">pending</option>
+                  <option value="approved">approved</option>
+                  <option value="rejected">rejected</option>
+                </select>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="submit"
+                  disabled={busyId === editingSong._id}
+                  style={{ padding: '8px 18px', background: '#1db954', color: '#000', border: 'none', borderRadius: '18px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}
+                >
+                  Save Track Changes
+                </button>
+              </div>
+            </form>
           )}
+
           {displayedSongs.length === 0 ? (
             <div style={{ background: '#121212', padding: '24px', borderRadius: '12px', color: '#888', textAlign: 'center' }}>
               {activeTab === 'pending'
@@ -374,6 +548,12 @@ export default function Admin() {
                         ✕ Reject
                       </button>
                     )}
+                    <button
+                      onClick={() => setEditingSong({ ...song })}
+                      style={{ padding: '7px 12px', background: '#1f2937', color: '#93c5fd', border: '1px solid #3b82f644', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
+                    >
+                      ✏️ Edit
+                    </button>
                     {confirmDeleteId === song._id ? (
                       <>
                         <button
@@ -405,61 +585,22 @@ export default function Admin() {
           )}
         </div>
       ) : activeTab === 'users' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {users.map((u) => (
-            <div
-              key={u._id}
-              style={{
-                background: '#121212',
-                border: '1px solid #222',
-                borderRadius: '12px',
-                padding: '14px 16px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '12px'
-              }}
-            >
-              <div>
-                <div style={{ fontWeight: 'bold' }}>
-                  {u.username} {u.frozen && <span style={{ color: '#e74c3c', fontSize: '12px' }}>(Frozen)</span>}
-                </div>
-                <div style={{ color: '#888', fontSize: '12px' }}>
-                  {u.email} · Streams: {u.totalStreams || 0} · Earnings: ${Number(u.totalEarnings || 0).toFixed(2)}
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                <select
-                  value={u.role}
-                  disabled={busyId === u._id}
-                  onChange={(e) => handleRoleChange(u._id, e.target.value)}
-                  style={{ padding: '6px 10px', background: '#1e1e1e', color: '#fff', border: '1px solid #333', borderRadius: '6px', fontSize: '12px' }}
-                >
-                  <option value="listener">Listener</option>
-                  <option value="artist">Artist</option>
-                  <option value="admin">Admin</option>
-                </select>
-                <button
-                  onClick={() => handleToggleFreeze(u._id)}
-                  disabled={busyId === u._id}
-                  style={{
-                    padding: '6px 12px',
-                    background: u.frozen ? '#1db954' : '#2a1818',
-                    color: u.frozen ? '#000' : '#e74c3c',
-                    border: u.frozen ? 'none' : '1px solid #e74c3c44',
-                    borderRadius: '6px',
-                    fontWeight: 'bold',
-                    fontSize: '12px',
-                    cursor: 'pointer'
-                  }}
-                >
-                  {u.frozen ? 'Unfreeze' : 'Freeze'}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+        <UserManagementPanel
+          users={users}
+          currentUserId={user?.id || user?._id}
+          busyId={busyId}
+          onRoleChange={handleRoleChange}
+          onToggleFreeze={handleToggleFreeze}
+          onDeleteUser={handleDeleteUser}
+        />
+      ) : activeTab === 'activity' ? (
+        <ActivityLogPanel logs={activityLogs} />
+      ) : activeTab === 'settings' ? (
+        <AdminSettingsPanel
+          settings={appSettings}
+          onSave={handleSaveSettings}
+          saving={savingSettings}
+        />
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '18px' }}>
           <div style={{ background: '#121212', border: '1px solid #222', borderRadius: '12px', padding: '18px' }}>

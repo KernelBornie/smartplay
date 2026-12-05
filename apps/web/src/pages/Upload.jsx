@@ -1,13 +1,14 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { saveAudioBlobOffline } from '../services/offlineStore';
-import { uploadSongOffline, fileToDataUrl } from '../services/offlineEngine';
+import { uploadSongOffline, fileToDataUrl, getAppSettingsOffline } from '../services/offlineEngine';
 
-const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
 export default function Upload() {
+  const { user } = useAuth();
   const [title, setTitle] = useState('');
   const [genre, setGenre] = useState('');
   const [album, setAlbum] = useState('');
@@ -17,13 +18,28 @@ export default function Upload() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [settings, setSettings] = useState(() => getAppSettingsOffline());
   const navigate = useNavigate();
+
+  useEffect(() => {
+    api.get('/admin/public-settings')
+      .then((res) => { if (res.data?.data) setSettings(res.data.data); })
+      .catch(() => {});
+  }, []);
+
+  const maxMB = Number(settings?.maxUploadSizeMB ?? 50);
+  const maxAudioBytes = maxMB * 1024 * 1024;
+  const uploadsBlocked = settings?.allowUploads === false && user?.role !== 'admin';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (uploadsBlocked) {
+      setError('Uploads are currently disabled by an administrator.');
+      return;
+    }
     if (!file) { setError('Please select an audio file'); return; }
-    if (file.size > MAX_AUDIO_BYTES) {
-      setError('Audio file is larger than 50MB. Please choose a smaller file.');
+    if (file.size > maxAudioBytes) {
+      setError(`Audio file is larger than ${maxMB}MB. Please choose a smaller file.`);
       return;
     }
     if (coverFile && coverFile.size > MAX_COVER_BYTES) {
@@ -90,7 +106,11 @@ export default function Upload() {
         saveAudioBlobOffline(uploadedSong, file).catch(() => {});
       }
 
-      setSuccess('Song uploaded! Pending admin approval.');
+      setSuccess(
+        uploadedSong?.status === 'approved'
+          ? 'Song uploaded and published!'
+          : 'Song uploaded! Pending admin approval.'
+      );
       setTimeout(() => navigate('/library'), 1800);
     } catch (err) {
       if (!err.response) {
@@ -124,7 +144,14 @@ export default function Upload() {
   return (
     <div style={{ maxWidth: '500px', margin: '40px auto', color: '#fff' }}>
       <h2>Upload Your Music</h2>
-      <p style={{ color: '#888' }}>Upload songs (works online or 100% offline) and earn $0.004 per stream and $0.50 per download.</p>
+      <p style={{ color: '#888' }}>
+        Upload songs (works online or 100% offline) and earn ${Number(settings?.streamRate ?? 0.004)} per stream and ${Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download.
+      </p>
+      {uploadsBlocked && (
+        <div style={{ background: '#f39c1222', color: '#f39c12', padding: '12px', borderRadius: '8px', marginBottom: '16px', marginTop: '12px' }}>
+          Uploads are currently paused by an administrator.
+        </div>
+      )}
       {error && <div style={{ background: '#e74c3c22', color: '#e74c3c', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>{error}</div>}
       {success && <div style={{ background: '#1db95422', color: '#1db954', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>{success}</div>}
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -146,7 +173,7 @@ export default function Upload() {
           <option value="other">Other</option>
         </select>
         <input type="text" placeholder="Album (optional)" value={album} onChange={e => setAlbum(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }} />
-        <label style={{ color: '#888' }}>Audio File * (max 50MB)</label>
+        <label style={{ color: '#888' }}>Audio File * (max {maxMB}MB)</label>
         <input
           type="file"
           accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
@@ -172,14 +199,15 @@ export default function Upload() {
           </div>
         )}
 
-        <button type="submit" disabled={uploading} style={{ padding: '14px', background: uploading ? '#555' : '#1db954', color: '#000', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: uploading ? 'not-allowed' : 'pointer' }}>
+        <button type="submit" disabled={uploading || uploadsBlocked} style={{ padding: '14px', background: uploading || uploadsBlocked ? '#555' : '#1db954', color: '#000', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: uploading || uploadsBlocked ? 'not-allowed' : 'pointer' }}>
           {uploading ? `Saving... ${uploadProgress}%` : 'Upload Song'}
         </button>
       </form>
       <div style={{ marginTop: '24px', padding: '16px', background: '#111', borderRadius: '8px' }}>
         <h4 style={{ color: '#f39c12', marginBottom: '8px' }}>💰 Monetization</h4>
-        <p style={{ color: '#888', fontSize: '13px' }}>• $0.004 per stream</p>
-        <p style={{ color: '#888', fontSize: '13px' }}>• $0.50 per download</p>
+        <p style={{ color: '#888', fontSize: '13px' }}>• ${Number(settings?.streamRate ?? 0.004)} per stream</p>
+        <p style={{ color: '#888', fontSize: '13px' }}>• ${Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download</p>
+        <p style={{ color: '#888', fontSize: '13px' }}>• {settings?.autoApproveSongs ? 'Auto-approve enabled for new tracks' : 'Tracks reviewed by admin before publishing'}</p>
         <p style={{ color: '#888', fontSize: '13px' }}>• Works offline & syncs when online</p>
       </div>
     </div>

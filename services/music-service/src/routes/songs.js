@@ -7,11 +7,16 @@ const upload = require('../middleware/upload');
 const Song = require('../../../../database/models/Song');
 const StreamLog = require('../../../../database/models/StreamLog');
 const User = require('../../../../database/models/User');
+const ActivityLog = require('../../../../database/models/ActivityLog');
+const AppSetting = require('../../../../database/models/AppSetting');
 const mockStore = require('../../../../database/mockStore');
 const jwt = require('jsonwebtoken');
 
-const STREAM_RATE = 0.004;
-const DOWNLOAD_RATE = 0.50;
+async function getSettings() {
+  if (!isDBConnected()) return mockStore.appSettings;
+  const doc = await AppSetting.findOne({ key: 'global' }).lean();
+  return doc || mockStore.appSettings;
+}
 
 router.options('/stream/:id', (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -127,27 +132,30 @@ router.get('/stream/:id', async (req, res, next) => {
       throw AppError.notFound('Audio file not found');
     }
 
+    const settings = await getSettings();
+    const streamRate = Number(settings?.streamRate ?? 0.004);
+
     if (!isDBConnected()) {
       song.plays += 1;
-      song.revenue = Number((song.revenue + STREAM_RATE).toFixed(4));
+      song.revenue = Number((song.revenue + streamRate).toFixed(4));
       mockStore.streamLogs.push({
         _id: mockStore.genId(),
         user: req.user?.id || null,
         song: song._id,
         artist: song.artist,
         type: 'stream',
-        revenue: STREAM_RATE,
+        revenue: streamRate,
         ip: req.ip,
         createdAt: new Date()
       });
       const artist = mockStore.users.find(u => u._id === song.artist);
       if (artist) {
         artist.totalStreams += 1;
-        artist.totalEarnings = Number((artist.totalEarnings + STREAM_RATE).toFixed(4));
+        artist.totalEarnings = Number((artist.totalEarnings + streamRate).toFixed(4));
       }
     } else {
       song.plays += 1;
-      song.revenue += STREAM_RATE;
+      song.revenue += streamRate;
       await song.save();
 
       await StreamLog.create({
@@ -155,12 +163,12 @@ router.get('/stream/:id', async (req, res, next) => {
         song: song._id,
         artist: song.artist,
         type: 'stream',
-        revenue: STREAM_RATE,
+        revenue: streamRate,
         ip: req.ip
       });
 
       await User.findByIdAndUpdate(song.artist, {
-        $inc: { totalStreams: 1, totalEarnings: STREAM_RATE }
+        $inc: { totalStreams: 1, totalEarnings: streamRate }
       });
     }
 
@@ -241,27 +249,30 @@ router.get('/download/:id', async (req, res, next) => {
       throw AppError.notFound('Audio file not found');
     }
 
+    const settings = await getSettings();
+    const downloadRate = Number(settings?.downloadRate ?? 0.50);
+
     if (!isDBConnected()) {
       song.downloads += 1;
-      song.revenue = Number((song.revenue + DOWNLOAD_RATE).toFixed(4));
+      song.revenue = Number((song.revenue + downloadRate).toFixed(4));
       mockStore.streamLogs.push({
         _id: mockStore.genId(),
         user: req.user?.id || null,
         song: song._id,
         artist: song.artist,
         type: 'download',
-        revenue: DOWNLOAD_RATE,
+        revenue: downloadRate,
         ip: req.ip,
         createdAt: new Date()
       });
       const artist = mockStore.users.find(u => u._id === song.artist);
       if (artist) {
         artist.totalDownloads += 1;
-        artist.totalEarnings = Number((artist.totalEarnings + DOWNLOAD_RATE).toFixed(4));
+        artist.totalEarnings = Number((artist.totalEarnings + downloadRate).toFixed(4));
       }
     } else {
       song.downloads += 1;
-      song.revenue += DOWNLOAD_RATE;
+      song.revenue += downloadRate;
       await song.save();
 
       await StreamLog.create({
@@ -269,12 +280,12 @@ router.get('/download/:id', async (req, res, next) => {
         song: song._id,
         artist: song.artist,
         type: 'download',
-        revenue: DOWNLOAD_RATE,
+        revenue: downloadRate,
         ip: req.ip
       });
 
       await User.findByIdAndUpdate(song.artist, {
-        $inc: { totalDownloads: 1, totalEarnings: DOWNLOAD_RATE }
+        $inc: { totalDownloads: 1, totalEarnings: downloadRate }
       });
     }
 
@@ -371,6 +382,11 @@ router.post('/upload', (req, res, next) => {
   next();
 }, upload, async (req, res, next) => {
   try {
+    const settings = await getSettings();
+    if (settings.allowUploads === false && req.user?.role !== 'admin') {
+      throw AppError.forbidden('Uploads are currently disabled by an administrator.');
+    }
+
     const { title, genre, album } = req.body;
     if (!title) throw AppError.badRequest('Title is required');
     if (!req.files || !req.files['file'] || !req.files['file'][0]) {
@@ -380,6 +396,7 @@ router.post('/upload', (req, res, next) => {
     const audioFile = req.files['file'][0];
     const coverFile = req.files['cover'] ? req.files['cover'][0] : null;
     const coverImage = coverFile ? `/uploads/covers/${coverFile.filename}` : (req.body.coverUrl || '');
+    const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';
 
     if (!isDBConnected()) {
       const dbUser = mockStore.users.find(u => u._id === req.user.id);
@@ -393,20 +410,29 @@ router.post('/upload', (req, res, next) => {
         album: album || '',
         fileUrl: `/uploads/${audioFile.filename}`,
         coverImage,
-        status: 'pending',
+        status: initialStatus,
         plays: 0,
         downloads: 0,
         revenue: 0,
         price: 0.99,
-        streamPrice: 0.004,
+        streamPrice: Number(settings.streamRate ?? 0.004),
         duration: req.body.duration || 0,
         createdAt: new Date()
       };
       mockStore.songs.push(song);
+      mockStore.recordActivityLog({
+        action: initialStatus === 'approved' ? 'song_approved' : 'song_uploaded',
+        category: 'songs',
+        targetType: 'song',
+        targetId: song._id,
+        targetTitle: song.title,
+        actor: req.user,
+        details: `${artistName} uploaded "${song.title}" (${initialStatus})`
+      });
       logger.info('Song uploaded (in-memory)', { requestId: req.requestId, songId: song._id, userId: req.user.id });
       return res.status(201).json({
         success: true,
-        message: 'Song uploaded and pending approval',
+        message: initialStatus === 'approved' ? 'Song uploaded and published!' : 'Song uploaded and pending approval',
         data: song,
         requestId: req.requestId
       });
@@ -423,14 +449,28 @@ router.post('/upload', (req, res, next) => {
       album: album || '',
       fileUrl: `/uploads/${audioFile.filename}`,
       coverImage,
+      status: initialStatus,
+      streamPrice: Number(settings.streamRate ?? 0.004),
       duration: req.body.duration || 0
+    });
+
+    await ActivityLog.create({
+      action: initialStatus === 'approved' ? 'song_approved' : 'song_uploaded',
+      category: 'songs',
+      targetType: 'song',
+      targetId: String(song._id),
+      targetTitle: song.title,
+      actorId: String(req.user.id),
+      actorEmail: req.user.email || '',
+      actorName: artistName,
+      details: `${artistName} uploaded "${song.title}" (${initialStatus})`
     });
 
     logger.info('Song uploaded', { requestId: req.requestId, songId: song._id, userId: req.user.id });
 
     res.status(201).json({
       success: true,
-      message: 'Song uploaded and pending approval',
+      message: initialStatus === 'approved' ? 'Song uploaded and published!' : 'Song uploaded and pending approval',
       data: song,
       requestId: req.requestId
     });

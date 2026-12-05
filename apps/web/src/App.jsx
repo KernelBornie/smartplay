@@ -1,6 +1,9 @@
+import { useState, useEffect } from 'react';
 import { Routes, Route, Link, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { usePlayer } from './context/PlayerContext';
+import api from './services/api';
+import { getAppSettingsOffline } from './services/offlineEngine';
 import Home from './pages/Home';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -19,17 +22,74 @@ import { PWAInstallButton, OfflineIndicator } from './components/PWAComponents';
 export default function App() {
   const { user, logout } = useAuth();
   const { currentTrack } = usePlayer();
+  const [appSettings, setAppSettings] = useState(() => getAppSettingsOffline());
+
+  useEffect(() => {
+    let mounted = true;
+    api.get('/admin/public-settings')
+      .then((res) => {
+        if (mounted && res.data?.data) {
+          setAppSettings(res.data.data);
+        }
+      })
+      .catch(() => {});
+
+    const onUpdated = (e) => {
+      if (e?.detail) setAppSettings(e.detail);
+    };
+    window.addEventListener('smartplay:settings-updated', onUpdated);
+    return () => {
+      mounted = false;
+      window.removeEventListener('smartplay:settings-updated', onUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (appSettings?.siteName) {
+      document.title = appSettings.siteName;
+    }
+  }, [appSettings?.siteName]);
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', paddingBottom: currentTrack ? '110px' : 0 }}>
       <OfflineIndicator />
+
+      {appSettings?.announcementBanner && (
+        <div style={{
+          background: '#1db95422',
+          borderBottom: '1px solid #1db95444',
+          color: '#1db954',
+          textAlign: 'center',
+          padding: '8px 16px',
+          fontSize: '13px',
+          fontWeight: 'bold'
+        }}>
+          📢 {appSettings.announcementBanner}
+        </div>
+      )}
+
+      {appSettings?.maintenanceMode && user?.role !== 'admin' && (
+        <div style={{
+          background: '#f39c1222',
+          borderBottom: '1px solid #f39c1244',
+          color: '#f39c12',
+          textAlign: 'center',
+          padding: '8px 16px',
+          fontSize: '13px',
+          fontWeight: 'bold'
+        }}>
+          🛠️ Maintenance mode is active — some actions like uploads or registrations may be temporarily paused.
+        </div>
+      )}
 
       <nav style={{
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
         padding: '16px 32px', background: '#111', borderBottom: '1px solid #222',
         flexWrap: 'wrap', gap: '12px'
       }}>
-        <Link to="/" style={{ fontSize: '24px', fontWeight: 'bold', color: '#1db954' }}>SmartPlay</Link>
+        <Link to="/" style={{ fontSize: '24px', fontWeight: 'bold', color: '#1db954' }}>
+          {appSettings?.siteName || 'SmartPlay'}
+        </Link>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <Link to="/library">Library</Link>
           <Link to="/playlists">Playlists</Link>

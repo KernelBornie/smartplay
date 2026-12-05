@@ -4,8 +4,52 @@ const { AppError, logger, isDBConnected } = require('@smartplay/shared');
 const Song = require('../../../../database/models/Song');
 const User = require('../../../../database/models/User');
 const StreamLog = require('../../../../database/models/StreamLog');
+const ActivityLog = require('../../../../database/models/ActivityLog');
+const AppSetting = require('../../../../database/models/AppSetting');
 const mockStore = require('../../../../database/mockStore');
 const jwt = require('jsonwebtoken');
+
+async function logAdminActivity({ action, category, targetType, targetId, targetTitle, actor, details }) {
+  try {
+    if (!isDBConnected()) {
+      return mockStore.recordActivityLog({
+        action,
+        category,
+        targetType,
+        targetId,
+        targetTitle,
+        actor,
+        details
+      });
+    }
+    return await ActivityLog.create({
+      action,
+      category,
+      targetType,
+      targetId: String(targetId || ''),
+      targetTitle: String(targetTitle || ''),
+      actorId: String(actor?.id || actor?._id || ''),
+      actorEmail: actor?.email || '',
+      actorName: actor?.username || (actor?.email ? actor.email.split('@')[0] : 'Admin'),
+      details
+    });
+  } catch (err) {
+    logger.warn('Failed to write activity log', { error: err.message });
+    return null;
+  }
+}
+
+async function getCurrentSettings() {
+  if (!isDBConnected()) {
+    return { ...mockStore.appSettings };
+  }
+  let doc = await AppSetting.findOne({ key: 'global' }).lean();
+  if (!doc) {
+    doc = await AppSetting.create({ key: 'global' });
+    doc = doc.toObject();
+  }
+  return doc;
+}
 
 function verifyRequestToken(req) {
   const token = req.headers.authorization?.replace('Bearer ', '');
@@ -130,6 +174,8 @@ router.get('/dashboard', async (req, res, next) => {
         dashboardData.allUsers = mockStore.users.map(u => mockStore.sanitizeUser(u));
         dashboardData.pendingList = mockStore.songs.filter(s => s.status === 'pending');
         dashboardData.allSongs = mockStore.songs.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        dashboardData.activityLogs = mockStore.activityLogs.slice(0, 100);
+        dashboardData.settings = { ...mockStore.appSettings };
       }
 
       return res.json({ success: true, data: dashboardData, requestId: req.requestId });
@@ -208,6 +254,8 @@ router.get('/dashboard', async (req, res, next) => {
       dashboardData.allUsers = await User.find().select('-password');
       dashboardData.allSongs = await Song.find().populate('artist', 'username email').sort({ createdAt: -1 });
       dashboardData.pendingList = dashboardData.allSongs.filter(s => s.status === 'pending');
+      dashboardData.activityLogs = await ActivityLog.find().sort({ createdAt: -1 }).limit(100).lean();
+      dashboardData.settings = await getCurrentSettings();
     }
 
     res.json({ success: true, data: dashboardData, requestId: req.requestId });
@@ -225,12 +273,37 @@ router.put('/users/:id', adminAuth, async (req, res, next) => {
     if (!isDBConnected()) {
       const user = mockStore.users.find(u => u._id === req.params.id);
       if (!user) throw AppError.notFound('User not found');
+      const prevRole = user.role;
       Object.assign(user, updates);
+      await logAdminActivity({
+        action: updates.role && updates.role !== prevRole ? 'user_role_updated' : 'user_updated',
+        category: 'users',
+        targetType: 'user',
+        targetId: user._id,
+        targetTitle: user.username || user.email,
+        actor: req.user,
+        details: updates.role && updates.role !== prevRole
+          ? `Changed role for ${user.username || user.email} from ${prevRole} to ${updates.role}`
+          : `Updated account details for ${user.username || user.email}`
+      });
       return res.json({ success: true, data: mockStore.sanitizeUser(user), requestId: req.requestId });
     }
 
+    const existing = await User.findById(req.params.id).select('-password');
+    if (!existing) throw AppError.notFound('User not found');
+    const prevRole = existing.role;
     const user = await User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-password');
-    if (!user) throw AppError.notFound('User not found');
+    await logAdminActivity({
+      action: updates.role && updates.role !== prevRole ? 'user_role_updated' : 'user_updated',
+      category: 'users',
+      targetType: 'user',
+      targetId: user._id,
+      targetTitle: user.username || user.email,
+      actor: req.user,
+      details: updates.role && updates.role !== prevRole
+        ? `Changed role for ${user.username || user.email} from ${prevRole} to ${updates.role}`
+        : `Updated account details for ${user.username || user.email}`
+    });
     logger.info(`Admin updated user ${user._id}`);
     res.json({ success: true, data: user, requestId: req.requestId });
   } catch (err) {
@@ -244,6 +317,15 @@ router.post('/users/:id/freeze', adminAuth, async (req, res, next) => {
       const user = mockStore.users.find(u => u._id === req.params.id);
       if (!user) throw AppError.notFound('User not found');
       user.frozen = !user.frozen;
+      await logAdminActivity({
+        action: user.frozen ? 'user_frozen' : 'user_unfrozen',
+        category: 'users',
+        targetType: 'user',
+        targetId: user._id,
+        targetTitle: user.username || user.email,
+        actor: req.user,
+        details: `${user.frozen ? 'Froze' : 'Unfroze'} user account ${user.username || user.email}`
+      });
       return res.json({ success: true, data: mockStore.sanitizeUser(user), requestId: req.requestId });
     }
 
@@ -251,8 +333,56 @@ router.post('/users/:id/freeze', adminAuth, async (req, res, next) => {
     if (!user) throw AppError.notFound('User not found');
     user.frozen = !user.frozen;
     await user.save();
+    await logAdminActivity({
+      action: user.frozen ? 'user_frozen' : 'user_unfrozen',
+      category: 'users',
+      targetType: 'user',
+      targetId: user._id,
+      targetTitle: user.username || user.email,
+      actor: req.user,
+      details: `${user.frozen ? 'Froze' : 'Unfroze'} user account ${user.username || user.email}`
+    });
     logger.info(`User ${user._id} ${user.frozen ? 'frozen' : 'unfrozen'}`);
     res.json({ success: true, data: user, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/users/:id', adminAuth, async (req, res, next) => {
+  try {
+    if (String(req.params.id) === String(req.user.id)) {
+      throw AppError.badRequest('You cannot delete your own administrator account');
+    }
+    if (!isDBConnected()) {
+      const idx = mockStore.users.findIndex(u => u._id === req.params.id);
+      if (idx === -1) throw AppError.notFound('User not found');
+      const removed = mockStore.users[idx];
+      mockStore.users.splice(idx, 1);
+      await logAdminActivity({
+        action: 'user_deleted',
+        category: 'users',
+        targetType: 'user',
+        targetId: removed._id,
+        targetTitle: removed.username || removed.email,
+        actor: req.user,
+        details: `Deleted user ${removed.username || removed.email} (${removed.email})`
+      });
+      return res.json({ success: true, message: 'User deleted', requestId: req.requestId });
+    }
+    const removed = await User.findByIdAndDelete(req.params.id);
+    if (!removed) throw AppError.notFound('User not found');
+    await logAdminActivity({
+      action: 'user_deleted',
+      category: 'users',
+      targetType: 'user',
+      targetId: removed._id,
+      targetTitle: removed.username || removed.email,
+      actor: req.user,
+      details: `Deleted user ${removed.username || removed.email} (${removed.email})`
+    });
+    logger.info('User deleted by admin', { userId: req.params.id });
+    res.json({ success: true, message: 'User deleted', requestId: req.requestId });
   } catch (err) {
     next(err);
   }
@@ -319,10 +449,28 @@ router.post('/approve-song', adminAuth, async (req, res, next) => {
       const song = mockStore.songs.find(s => s._id === songId);
       if (!song) throw AppError.notFound('Song not found');
       song.status = 'approved';
+      await logAdminActivity({
+        action: 'song_approved',
+        category: 'songs',
+        targetType: 'song',
+        targetId: song._id,
+        targetTitle: song.title,
+        actor: req.user,
+        details: `Approved track "${song.title}" by ${song.artistName || 'Unknown Artist'}`
+      });
       return res.json({ success: true, data: song, requestId: req.requestId });
     }
     const song = await Song.findByIdAndUpdate(songId, { status: 'approved' }, { new: true });
     if (!song) throw AppError.notFound('Song not found');
+    await logAdminActivity({
+      action: 'song_approved',
+      category: 'songs',
+      targetType: 'song',
+      targetId: song._id,
+      targetTitle: song.title,
+      actor: req.user,
+      details: `Approved track "${song.title}" by ${song.artistName || 'Unknown Artist'}`
+    });
     logger.info('Song approved', { songId });
     res.json({ success: true, data: song, requestId: req.requestId });
   } catch (err) { next(err); }
@@ -333,26 +481,107 @@ router.post('/approve-all-pending', adminAuth, async (req, res, next) => {
     if (!isDBConnected()) {
       const pending = mockStore.songs.filter(s => s.status === 'pending');
       pending.forEach(s => { s.status = 'approved'; });
+      if (pending.length > 0) {
+        await logAdminActivity({
+          action: 'songs_bulk_approved',
+          category: 'songs',
+          targetType: 'song',
+          targetId: 'bulk',
+          targetTitle: `${pending.length} pending tracks`,
+          actor: req.user,
+          details: `Approved all ${pending.length} pending ${pending.length === 1 ? 'track' : 'tracks'}: ${pending.map(s => s.title).slice(0, 5).join(', ')}`
+        });
+      }
       return res.json({ success: true, approvedCount: pending.length, data: pending, requestId: req.requestId });
     }
     const result = await Song.updateMany({ status: 'pending' }, { $set: { status: 'approved' } });
-    logger.info('Approved all pending songs', { modifiedCount: result.modifiedCount });
-    res.json({ success: true, approvedCount: result.modifiedCount || 0, requestId: req.requestId });
+    const count = result.modifiedCount || 0;
+    if (count > 0) {
+      await logAdminActivity({
+        action: 'songs_bulk_approved',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${count} pending tracks`,
+        actor: req.user,
+        details: `Bulk-approved ${count} pending ${count === 1 ? 'track' : 'tracks'}`
+      });
+    }
+    logger.info('Approved all pending songs', { modifiedCount: count });
+    res.json({ success: true, approvedCount: count, requestId: req.requestId });
   } catch (err) { next(err); }
 });
 
 router.post('/reject-song', adminAuth, async (req, res, next) => {
   try {
-    const { songId } = req.body;
+    const { songId, reason } = req.body;
     if (!isDBConnected()) {
       const song = mockStore.songs.find(s => s._id === songId);
       if (!song) throw AppError.notFound('Song not found');
       song.status = 'rejected';
+      await logAdminActivity({
+        action: 'song_rejected',
+        category: 'songs',
+        targetType: 'song',
+        targetId: song._id,
+        targetTitle: song.title,
+        actor: req.user,
+        details: `Rejected track "${song.title}" by ${song.artistName || 'Unknown Artist'}${reason ? ` (${reason})` : ''}`
+      });
       return res.json({ success: true, data: song, requestId: req.requestId });
     }
     const song = await Song.findByIdAndUpdate(songId, { status: 'rejected' }, { new: true });
     if (!song) throw AppError.notFound('Song not found');
+    await logAdminActivity({
+      action: 'song_rejected',
+      category: 'songs',
+      targetType: 'song',
+      targetId: song._id,
+      targetTitle: song.title,
+      actor: req.user,
+      details: `Rejected track "${song.title}" by ${song.artistName || 'Unknown Artist'}${reason ? ` (${reason})` : ''}`
+    });
     logger.info('Song rejected', { songId });
+    res.json({ success: true, data: song, requestId: req.requestId });
+  } catch (err) { next(err); }
+});
+
+router.put('/songs/:id', adminAuth, async (req, res, next) => {
+  try {
+    const updates = {};
+    ['title', 'artistName', 'genre', 'album', 'status'].forEach((field) => {
+      if (req.body[field] !== undefined) updates[field] = typeof req.body[field] === 'string' ? req.body[field].trim() : req.body[field];
+    });
+    if (updates.status && !['pending', 'approved', 'rejected'].includes(updates.status)) {
+      throw AppError.badRequest('Invalid song status');
+    }
+
+    if (!isDBConnected()) {
+      const song = mockStore.songs.find(s => s._id === req.params.id);
+      if (!song) throw AppError.notFound('Song not found');
+      Object.assign(song, updates);
+      await logAdminActivity({
+        action: 'song_updated',
+        category: 'songs',
+        targetType: 'song',
+        targetId: song._id,
+        targetTitle: song.title,
+        actor: req.user,
+        details: `Updated metadata/status for "${song.title}"`
+      });
+      return res.json({ success: true, data: song, requestId: req.requestId });
+    }
+    const song = await Song.findByIdAndUpdate(req.params.id, updates, { new: true });
+    if (!song) throw AppError.notFound('Song not found');
+    await logAdminActivity({
+      action: 'song_updated',
+      category: 'songs',
+      targetType: 'song',
+      targetId: song._id,
+      targetTitle: song.title,
+      actor: req.user,
+      details: `Updated metadata/status for "${song.title}"`
+    });
     res.json({ success: true, data: song, requestId: req.requestId });
   } catch (err) { next(err); }
 });
@@ -362,14 +591,136 @@ router.delete('/songs/:id', adminAuth, async (req, res, next) => {
     if (!isDBConnected()) {
       const idx = mockStore.songs.findIndex(s => s._id === req.params.id);
       if (idx === -1) throw AppError.notFound('Song not found');
+      const removed = mockStore.songs[idx];
       mockStore.songs.splice(idx, 1);
+      await logAdminActivity({
+        action: 'song_deleted',
+        category: 'songs',
+        targetType: 'song',
+        targetId: removed._id,
+        targetTitle: removed.title,
+        actor: req.user,
+        details: `Deleted track "${removed.title}" by ${removed.artistName || 'Unknown Artist'}`
+      });
       return res.json({ success: true, message: 'Song deleted', requestId: req.requestId });
     }
     const song = await Song.findByIdAndDelete(req.params.id);
     if (!song) throw AppError.notFound('Song not found');
+    await logAdminActivity({
+      action: 'song_deleted',
+      category: 'songs',
+      targetType: 'song',
+      targetId: song._id,
+      targetTitle: song.title,
+      actor: req.user,
+      details: `Deleted track "${song.title}" by ${song.artistName || 'Unknown Artist'}`
+    });
     logger.info('Song deleted', { songId: req.params.id });
     res.json({ success: true, message: 'Song deleted', requestId: req.requestId });
   } catch (err) { next(err); }
+});
+
+router.get('/activity-logs', adminAuth, async (req, res, next) => {
+  try {
+    const { category } = req.query;
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 100));
+    if (!isDBConnected()) {
+      const items = category && category !== 'all'
+        ? mockStore.activityLogs.filter(l => l.category === category)
+        : mockStore.activityLogs;
+      return res.json({ success: true, data: items.slice(0, limit), requestId: req.requestId });
+    }
+    const query = category && category !== 'all' ? { category } : {};
+    const logs = await ActivityLog.find(query).sort({ createdAt: -1 }).limit(limit).lean();
+    res.json({ success: true, data: logs, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/public-settings', async (req, res, next) => {
+  try {
+    const settings = await getCurrentSettings();
+    res.json({
+      success: true,
+      data: {
+        siteName: settings.siteName || 'SmartPlay',
+        announcementBanner: settings.announcementBanner || '',
+        allowRegistration: settings.allowRegistration !== false,
+        allowUploads: settings.allowUploads !== false,
+        autoApproveSongs: Boolean(settings.autoApproveSongs),
+        maintenanceMode: Boolean(settings.maintenanceMode),
+        streamRate: Number(settings.streamRate ?? 0.004),
+        downloadRate: Number(settings.downloadRate ?? 0.5),
+        maxUploadSizeMB: Number(settings.maxUploadSizeMB ?? 50),
+        updatedAt: settings.updatedAt
+      },
+      requestId: req.requestId
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/settings', adminAuth, async (req, res, next) => {
+  try {
+    const settings = await getCurrentSettings();
+    res.json({ success: true, data: settings, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/settings', adminAuth, async (req, res, next) => {
+  try {
+    const updates = req.body || {};
+    if (!isDBConnected()) {
+      const updated = mockStore.updateAppSettings(updates);
+      await logAdminActivity({
+        action: 'settings_updated',
+        category: 'settings',
+        targetType: 'settings',
+        targetId: 'global',
+        targetTitle: 'Platform Settings',
+        actor: req.user,
+        details: `Updated settings (site: "${updated.siteName}", uploads: ${updated.allowUploads ? 'on' : 'off'}, autoApprove: ${updated.autoApproveSongs ? 'on' : 'off'}, maintenance: ${updated.maintenanceMode ? 'on' : 'off'})`
+      });
+      return res.json({ success: true, data: updated, requestId: req.requestId });
+    }
+
+    const sanitized = {};
+    if (typeof updates.siteName === 'string' && updates.siteName.trim()) sanitized.siteName = updates.siteName.trim().slice(0, 60);
+    if (typeof updates.announcementBanner === 'string') sanitized.announcementBanner = updates.announcementBanner.trim().slice(0, 240);
+    if (typeof updates.allowRegistration === 'boolean') sanitized.allowRegistration = updates.allowRegistration;
+    if (typeof updates.allowUploads === 'boolean') sanitized.allowUploads = updates.allowUploads;
+    if (typeof updates.autoApproveSongs === 'boolean') sanitized.autoApproveSongs = updates.autoApproveSongs;
+    if (typeof updates.maintenanceMode === 'boolean') sanitized.maintenanceMode = updates.maintenanceMode;
+    if (updates.streamRate !== undefined && !Number.isNaN(Number(updates.streamRate))) sanitized.streamRate = Math.max(0, Number(updates.streamRate));
+    if (updates.downloadRate !== undefined && !Number.isNaN(Number(updates.downloadRate))) sanitized.downloadRate = Math.max(0, Number(updates.downloadRate));
+    if (updates.maxUploadSizeMB !== undefined && !Number.isNaN(Number(updates.maxUploadSizeMB))) {
+      sanitized.maxUploadSizeMB = Math.max(1, Math.min(200, Math.round(Number(updates.maxUploadSizeMB))));
+    }
+    sanitized.updatedAt = new Date();
+
+    const updated = await AppSetting.findOneAndUpdate(
+      { key: 'global' },
+      { $set: sanitized },
+      { new: true, upsert: true }
+    ).lean();
+
+    await logAdminActivity({
+      action: 'settings_updated',
+      category: 'settings',
+      targetType: 'settings',
+      targetId: 'global',
+      targetTitle: 'Platform Settings',
+      actor: req.user,
+      details: `Updated settings (site: "${updated.siteName}", uploads: ${updated.allowUploads ? 'on' : 'off'}, autoApprove: ${updated.autoApproveSongs ? 'on' : 'off'}, maintenance: ${updated.maintenanceMode ? 'on' : 'off'})`
+    });
+    res.json({ success: true, data: updated, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
 });
 
 module.exports = router;
