@@ -587,7 +587,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
     streamPrice: Number(settings.streamRate ?? 0.004),
     duration: 0,
     mimeType: file.type || 'audio/mpeg',
-    fileName: file.name,
+    fileName: file.name || `${title.trim()}.mp3`,
     offlineCreated: true,
     createdAt: new Date().toISOString()
   };
@@ -985,6 +985,39 @@ export async function handleOfflineRequest(config) {
     });
   }
 
+  if (path === '/api/music/songs/upload' && method === 'POST') {
+    let title = body.title || '';
+    let genre = body.genre || 'other';
+    let album = body.album || '';
+    let file = body.file || null;
+    let coverDataUrl = body.coverDataUrl || '';
+
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      title = String(config.data.get('title') || '');
+      genre = String(config.data.get('genre') || 'other');
+      album = String(config.data.get('album') || '');
+      file = config.data.get('file');
+      const coverFile = config.data.get('cover');
+      if (coverFile && typeof coverFile.arrayBuffer === 'function') {
+        coverDataUrl = await fileToDataUrl(coverFile);
+      } else if (typeof config.data.get('coverUrl') === 'string') {
+        coverDataUrl = config.data.get('coverUrl');
+      }
+    }
+
+    const song = await uploadSongOffline({ title, genre, album, file, coverDataUrl });
+    if (typeof config.onUploadProgress === 'function') {
+      try { config.onUploadProgress({ loaded: 1, total: 1 }); } catch {}
+    }
+    return ok({
+      success: true,
+      message: song.status === 'approved'
+        ? 'Song saved offline & published to your library!'
+        : 'Song saved offline & queued for admin approval!',
+      data: song
+    });
+  }
+
   if (path.startsWith('/api/music/songs/') && method === 'GET' && !path.includes('/stream/') && !path.includes('/download/')) {
     const id = path.split('/').pop();
     const song = getAllOfflineSongs().find((s) => s._id === id);
@@ -1304,7 +1337,12 @@ export async function flushSyncQueue(apiClient) {
     for (const item of queue) {
       try {
         if (item.type === 'REGISTER_USER') {
-          await apiClient.post('/auth/register', item.payload);
+          const res = await apiClient.post('/auth/register', item.payload);
+          const realToken = res?.data?.data?.token;
+          const realUser = res?.data?.data?.user;
+          if (realToken && realUser && getStoredToken()?.startsWith('offline.')) {
+            saveStoredSession(realToken, realUser);
+          }
           syncedCount += 1;
         } else if (item.type === 'UPDATE_PROFILE') {
           await apiClient.put('/auth/profile', item.payload);

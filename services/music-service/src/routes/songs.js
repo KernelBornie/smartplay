@@ -394,6 +394,11 @@ router.post('/upload', (req, res, next) => {
     }
 
     const audioFile = req.files['file'][0];
+    const maxMB = Number(settings.maxUploadSizeMB ?? 50);
+    if (audioFile.size > maxMB * 1024 * 1024) {
+      try { fs.unlinkSync(audioFile.path); } catch {}
+      throw AppError.badRequest(`Audio file exceeds the configured ${maxMB}MB upload limit.`);
+    }
     const coverFile = req.files['cover'] ? req.files['cover'][0] : null;
     const coverImage = coverFile ? `/uploads/covers/${coverFile.filename}` : (req.body.coverUrl || '');
     const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';

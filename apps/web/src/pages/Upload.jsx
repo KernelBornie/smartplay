@@ -102,18 +102,23 @@ export default function Upload() {
 
       setUploadProgress(100);
       const uploadedSong = response.data?.data;
-      if (uploadedSong?._id) {
+      if (uploadedSong?._id && !uploadedSong.offlineCreated) {
         saveAudioBlobOffline(uploadedSong, file).catch(() => {});
       }
 
       setSuccess(
-        uploadedSong?.status === 'approved'
-          ? 'Song uploaded and published!'
-          : 'Song uploaded! Pending admin approval.'
+        uploadedSong?.offlineCreated
+          ? (uploadedSong.status === 'approved'
+              ? 'Song saved offline & published to your library! Will sync automatically when online.'
+              : 'Song saved offline & queued for admin approval! Will sync automatically when online.')
+          : (uploadedSong?.status === 'approved'
+              ? 'Song uploaded and published!'
+              : 'Song uploaded! Pending admin approval.')
       );
       setTimeout(() => navigate('/library'), 1800);
     } catch (err) {
-      if (!err.response) {
+      const status = err?.response?.status;
+      if (!err.response || status >= 500) {
         try {
           await saveLocallyOffline();
           return;
