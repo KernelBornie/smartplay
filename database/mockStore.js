@@ -9,12 +9,16 @@ function genId() {
 
 const freePlanId = '650000000000000000000001';
 const premiumPlanId = '650000000000000000000002';
+const proArtistPlanId = '650000000000000000000003';
 
 const plans = [
   {
     _id: freePlanId,
     name: 'free',
+    displayName: 'Free Listener',
+    description: 'Ad-supported streaming and starter uploads.',
     price: 0,
+    annualPrice: 0,
     features: {
       streamingQuality: '128kbps',
       downloadEnabled: false,
@@ -28,11 +32,31 @@ const plans = [
   {
     _id: premiumPlanId,
     name: 'premium',
-    price: 9.99,
+    displayName: 'Premium Listener',
+    description: 'Ad-free 320kbps HD audio, unlimited offline downloads, and lock-screen playback.',
+    price: 150,
+    annualPrice: 1440,
     features: {
       streamingQuality: '320kbps',
       downloadEnabled: true,
       uploadLimit: 100,
+      adFree: true,
+      offlineMode: true,
+      analyticsAccess: true
+    },
+    createdAt: new Date()
+  },
+  {
+    _id: proArtistPlanId,
+    name: 'pro_artist',
+    displayName: 'Pro Artist & Creator',
+    description: 'Unlimited track uploads, priority admin review, full revenue analytics, and Premium listening.',
+    price: 300,
+    annualPrice: 2880,
+    features: {
+      streamingQuality: '320kbps',
+      downloadEnabled: true,
+      uploadLimit: 1000,
       adFree: true,
       offlineMode: true,
       analyticsAccess: true
@@ -340,6 +364,39 @@ const appSettings = {
   updatedAt: new Date().toISOString()
 };
 
+const subscriptionTransactions = [];
+
+function recordSubscriptionTransaction(tx = {}) {
+  if (tx.stripeSessionId && subscriptionTransactions.some((t) => t.stripeSessionId === tx.stripeSessionId)) {
+    return subscriptionTransactions.find((t) => t.stripeSessionId === tx.stripeSessionId);
+  }
+  if (tx.stripeInvoiceId && subscriptionTransactions.some((t) => t.stripeInvoiceId === tx.stripeInvoiceId)) {
+    return subscriptionTransactions.find((t) => t.stripeInvoiceId === tx.stripeInvoiceId);
+  }
+  const entry = {
+    _id: genId(),
+    user: String(tx.user || ''),
+    userEmail: String(tx.userEmail || ''),
+    username: String(tx.username || ''),
+    plan: String(tx.plan || ''),
+    planName: String(tx.planName || 'premium'),
+    billingCycle: tx.billingCycle === 'annual' ? 'annual' : 'monthly',
+    amount: Number(tx.amount || 0),
+    currency: String(tx.currency || 'zmw').toLowerCase(),
+    status: tx.status || 'paid',
+    stripeSessionId: String(tx.stripeSessionId || ''),
+    stripeInvoiceId: String(tx.stripeInvoiceId || ''),
+    stripeSubscriptionId: String(tx.stripeSubscriptionId || ''),
+    createdAt: tx.createdAt || new Date().toISOString()
+  };
+  subscriptionTransactions.unshift(entry);
+  if (subscriptionTransactions.length > 500) {
+    subscriptionTransactions.length = 500;
+  }
+  saveStore();
+  return entry;
+}
+
 const STORE_FILE = process.env.VERCEL
   ? '/tmp/smartplay-store.json'
   : path.resolve(__dirname, '.smartplay-store.json');
@@ -379,6 +436,11 @@ function loadPersistedStore() {
       activityLogs.push(...data.activityLogs.slice(0, 250));
     }
 
+    if (Array.isArray(data.subscriptionTransactions)) {
+      subscriptionTransactions.length = 0;
+      subscriptionTransactions.push(...data.subscriptionTransactions.slice(0, 500));
+    }
+
     if (data.appSettings && typeof data.appSettings === 'object') {
       Object.assign(appSettings, data.appSettings);
     }
@@ -399,6 +461,7 @@ function saveStore() {
       songs,
       streamLogs: streamLogs.slice(-500),
       activityLogs: activityLogs.slice(0, 250),
+      subscriptionTransactions: subscriptionTransactions.slice(0, 500),
       appSettings,
       savedAt: new Date().toISOString()
     };
@@ -608,6 +671,9 @@ if (enrichSongsAudioMeta()) {
 
 module.exports = {
   genId,
+  freePlanId,
+  premiumPlanId,
+  proArtistPlanId,
   plans,
   users,
   songs,
@@ -616,6 +682,8 @@ module.exports = {
   updateAppSettings,
   activityLogs,
   recordActivityLog,
+  subscriptionTransactions,
+  recordSubscriptionTransaction,
   saveStore,
   findSongById,
   getDemoAudioBuffer,

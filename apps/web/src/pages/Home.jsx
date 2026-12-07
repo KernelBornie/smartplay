@@ -228,6 +228,21 @@ export default function Home() {
               >
                 📱 Play Device Songs
               </button>
+              <Link
+                to="/pricing"
+                style={{
+                  padding: '8px 16px',
+                  background: '#222',
+                  color: '#1db954',
+                  border: '1px solid #1db95455',
+                  borderRadius: '20px',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  textDecoration: 'none'
+                }}
+              >
+                💎 Plans &amp; Premium
+              </Link>
               <input
                 ref={deviceFileInputRef}
                 type="file"

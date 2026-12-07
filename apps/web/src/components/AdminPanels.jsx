@@ -6,6 +6,7 @@ const ACTION_META = {
   songs_bulk_approved: { label: 'BULK APPROVED', bg: '#1db95422', color: '#1db954', border: '#1db95444' },
   song_rejected: { label: 'REJECTED', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
   songs_bulk_rejected: { label: 'BULK REJECTED', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
+  songs_bulk_deleted: { label: 'BULK DELETED', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
   song_deleted: { label: 'DELETED TRACK', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
   song_uploaded: { label: 'UPLOADED', bg: '#3498db22', color: '#3498db', border: '#3498db44' },
   song_updated: { label: 'UPDATED TRACK', bg: '#f39c1222', color: '#f39c12', border: '#f39c1244' },
@@ -15,6 +16,9 @@ const ACTION_META = {
   user_frozen: { label: 'USER FROZEN', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
   user_unfrozen: { label: 'USER UNFROZEN', bg: '#1db95422', color: '#1db954', border: '#1db95444' },
   user_deleted: { label: 'USER DELETED', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
+  subscription_activated: { label: 'SUBSCRIBED', bg: '#1db95422', color: '#1db954', border: '#1db95444' },
+  subscription_renewed: { label: 'RENEWED', bg: '#3498db22', color: '#3498db', border: '#3498db44' },
+  subscription_canceled: { label: 'CANCELED SUB', bg: '#f39c1222', color: '#f39c12', border: '#f39c1244' },
   settings_updated: { label: 'SETTINGS', bg: '#f39c1222', color: '#f39c12', border: '#f39c1244' }
 };
 
@@ -48,6 +52,7 @@ export function ActivityLogPanel({ logs = [] }) {
             { id: 'all', label: `All (${logs.length})` },
             { id: 'songs', label: `Songs (${logs.filter((l) => l.category === 'songs').length})` },
             { id: 'users', label: `Users (${logs.filter((l) => l.category === 'users').length})` },
+            { id: 'billing', label: `Billing (${logs.filter((l) => l.category === 'billing').length})` },
             { id: 'settings', label: `Settings (${logs.filter((l) => l.category === 'settings').length})` }
           ].map((cat) => (
             <button
@@ -232,7 +237,7 @@ export function UserManagementPanel({
                     {u.frozen && <span style={{ color: '#e74c3c', fontSize: '12px' }}>(Frozen)</span>}
                   </div>
                   <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
-                    {u.email} · Streams: {u.totalStreams || 0} · Earnings: ${Number(u.totalEarnings || 0).toFixed(2)}
+                    {u.email} · Streams: {u.totalStreams || 0} · Earnings: ZMW {Number(u.totalEarnings || 0).toFixed(2)}
                   </div>
                 </div>
               </div>
@@ -403,7 +408,7 @@ export function AdminSettingsPanel({ settings, onSave, saving }) {
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '14px' }}>
         <div>
-          <label style={{ display: 'block', color: '#bbb', fontSize: '12px', marginBottom: '6px' }}>Stream Payout ($/play)</label>
+          <label style={{ display: 'block', color: '#bbb', fontSize: '12px', marginBottom: '6px' }}>Stream Payout (ZMW/play)</label>
           <input
             type="number"
             step="0.001"
@@ -413,7 +418,7 @@ export function AdminSettingsPanel({ settings, onSave, saving }) {
           />
         </div>
         <div>
-          <label style={{ display: 'block', color: '#bbb', fontSize: '12px', marginBottom: '6px' }}>Download Payout ($/dl)</label>
+          <label style={{ display: 'block', color: '#bbb', fontSize: '12px', marginBottom: '6px' }}>Download Payout (ZMW/dl)</label>
           <input
             type="number"
             step="0.05"
@@ -759,3 +764,157 @@ export function ProfilePictureDialog({ open, onClose, imageUrl, username, email,
     </div>
   );
 }
+
+export function SubscriptionsRevenuePanel({ summary, onRefresh, refreshing = false }) {
+  const data = summary || {};
+  const transactions = Array.isArray(data.recentTransactions) ? data.recentTransactions : [];
+  const stripeConfigured = Boolean(data.stripeConfigured);
+  const webhookConfigured = Boolean(data.webhookConfigured);
+
+  return (
+    <div style={{ background: '#121212', border: '1px solid #222', borderRadius: '14px', padding: '18px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+        <div>
+          <h3 style={{ margin: 0, fontSize: '18px' }}>Subscriptions &amp; Stripe Revenue</h3>
+          <p style={{ margin: '4px 0 0', color: '#888', fontSize: '12px' }}>
+            Real-time recurring MRR, paid subscriber count, Stripe gateway readiness, and verified invoice ledger.
+          </p>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span style={{
+            padding: '5px 10px',
+            borderRadius: '14px',
+            fontSize: '11px',
+            fontWeight: 'bold',
+            background: stripeConfigured ? '#1db95422' : '#f39c1222',
+            color: stripeConfigured ? '#1db954' : '#f39c12',
+            border: stripeConfigured ? '1px solid #1db95444' : '1px solid #f39c1244'
+          }}>
+            {stripeConfigured ? '✓ Stripe Checkout Ready' : '⏳ Awaiting STRIPE_SECRET_KEY'}
+          </span>
+          <span style={{
+            padding: '5px 10px',
+            borderRadius: '14px',
+            fontSize: '11px',
+            fontWeight: 'bold',
+            background: webhookConfigured ? '#3498db22' : '#252525',
+            color: webhookConfigured ? '#3498db' : '#aaa',
+            border: webhookConfigured ? '1px solid #3498db44' : '1px solid #333'
+          }}>
+            {webhookConfigured ? '✓ Webhook Verified' : 'Webhook Secret Optional'}
+          </span>
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={refreshing}
+              style={{
+                padding: '6px 12px',
+                background: '#1e1e1e',
+                color: '#fff',
+                border: '1px solid #333',
+                borderRadius: '14px',
+                fontSize: '12px',
+                cursor: 'pointer'
+              }}
+            >
+              {refreshing ? 'Refreshing...' : '↻ Refresh'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!stripeConfigured && (
+        <div style={{
+          background: '#f39c1215',
+          border: '1px solid #f39c1244',
+          color: '#f7c572',
+          padding: '12px 14px',
+          borderRadius: '10px',
+          fontSize: '12px',
+          lineHeight: 1.5,
+          marginBottom: '16px'
+        }}>
+          <strong>Connect Stripe to accept live card payments:</strong> Add <code>STRIPE_SECRET_KEY</code> and{' '}
+          <code>STRIPE_WEBHOOK_SECRET</code> in your server environment variables, and point your Stripe webhook to{' '}
+          <code>/api/subscriptions/webhook</code>.
+        </div>
+      )}
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginBottom: '18px' }}>
+        {[
+          { label: 'Monthly Recurring (MRR)', value: `ZMW ${Number(data.mrr || 0).toFixed(2)}`, color: '#1db954' },
+          { label: 'Total Sub Revenue', value: `ZMW ${Number(data.totalSubscriptionRevenue || 0).toFixed(2)}`, color: '#3498db' },
+          { label: 'Active Subscribers', value: data.activeSubscribers || 0, color: '#bb86fc' },
+          { label: 'Past Due / Canceling', value: (data.pastDueCount || 0) + (data.cancelingCount || 0), color: '#f39c12' }
+        ].map((kpi) => (
+          <div key={kpi.label} style={{ background: '#181818', border: '1px solid #262626', borderRadius: '10px', padding: '14px', textAlign: 'center' }}>
+            <div style={{ fontSize: '22px', fontWeight: 'bold', color: kpi.color }}>{kpi.value}</div>
+            <div style={{ fontSize: '11px', color: '#888', marginTop: '4px' }}>{kpi.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <h4 style={{ margin: '0 0 10px', fontSize: '14px', color: '#ddd' }}>Verified Subscription Transactions</h4>
+      {transactions.length === 0 ? (
+        <div style={{ padding: '22px', textAlign: 'center', color: '#888', fontSize: '13px', background: '#181818', borderRadius: '10px' }}>
+          No verified subscription payments recorded yet. Paid checkouts and recurring invoice renewals appear here automatically.
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          {transactions.map((tx, idx) => (
+            <div
+              key={tx._id || tx.stripeSessionId || tx.stripeInvoiceId || idx}
+              style={{
+                background: '#181818',
+                border: '1px solid #262626',
+                borderRadius: '10px',
+                padding: '12px 14px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px'
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '14px', fontWeight: 'bold', color: '#fff', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>{tx.username || tx.userEmail || 'Subscriber'}</span>
+                  <span style={{
+                    fontSize: '10px',
+                    padding: '2px 8px',
+                    borderRadius: '10px',
+                    background: '#1db95422',
+                    color: '#1db954',
+                    border: '1px solid #1db95444',
+                    textTransform: 'uppercase'
+                  }}>
+                    {tx.planName || 'paid'} · {tx.billingCycle || 'monthly'}
+                  </span>
+                  <span style={{
+                    fontSize: '10px',
+                    padding: '2px 8px',
+                    borderRadius: '10px',
+                    background: tx.status === 'paid' ? '#3498db22' : '#e74c3c22',
+                    color: tx.status === 'paid' ? '#3498db' : '#e74c3c',
+                    border: tx.status === 'paid' ? '1px solid #3498db44' : '1px solid #e74c3c44',
+                    textTransform: 'uppercase'
+                  }}>
+                    {tx.status || 'paid'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '12px', color: '#888', marginTop: '3px' }}>
+                  {tx.userEmail || '—'} · {formatTimestamp(tx.createdAt)}
+                </div>
+              </div>
+              <div style={{ fontSize: '16px', fontWeight: 'bold', color: '#1db954' }}>
+                +{(tx.currency || 'ZMW').toUpperCase()} {Number(tx.amount || 0).toFixed(2)}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+

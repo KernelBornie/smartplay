@@ -16,10 +16,11 @@ import Profile from './pages/Profile';
 import Dashboard from './pages/Dashboard';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
+import Pricing from './pages/Pricing';
 import Player from './components/Player';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAComponents';
 
-function BackBar() {
+function NavBackButton() {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -32,28 +33,27 @@ function BackBar() {
   };
 
   return (
-    <div style={{ marginBottom: '18px', display: 'flex', alignItems: 'center' }}>
-      <button
-        type="button"
-        onClick={handleBack}
-        aria-label="Go back"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          padding: '7px 14px',
-          background: '#181818',
-          color: '#e5e5e5',
-          border: '1px solid #2d2d2d',
-          borderRadius: '8px',
-          fontSize: '13px',
-          fontWeight: '600',
-          cursor: 'pointer'
-        }}
-      >
-        ← Back
-      </button>
-    </div>
+    <button
+      type="button"
+      onClick={handleBack}
+      aria-label="Go back"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '5px',
+        padding: '6px 12px',
+        background: '#1c1c1c',
+        color: '#f1f1f1',
+        border: '1px solid #333',
+        borderRadius: '8px',
+        fontSize: '13px',
+        fontWeight: '600',
+        cursor: 'pointer',
+        flexShrink: 0
+      }}
+    >
+      ← Back
+    </button>
   );
 }
 
@@ -132,12 +132,16 @@ export default function App() {
         borderBottom: '1px solid #222',
         flexWrap: 'wrap', gap: '12px'
       }}>
-        <Link to="/" style={{ fontSize: '24px', fontWeight: 'bold', color: '#1db954' }}>
-          {appSettings?.siteName || 'SmartPlay'}
-        </Link>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
+          <NavBackButton />
+          <Link to="/" style={{ fontSize: '24px', fontWeight: 'bold', color: '#1db954' }}>
+            {appSettings?.siteName || 'SmartPlay'}
+          </Link>
+        </div>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <Link to="/library">Library</Link>
           <Link to="/playlists">Playlists</Link>
+          <Link to="/pricing" style={{ color: '#1db954', fontWeight: '600' }}>Plans</Link>
           <PWAInstallButton />
           {user && (() => {
             const isOwner = Boolean(user.isOwner || user.email?.toLowerCase() === 'bornfacek135@gmail.com');
@@ -184,7 +188,6 @@ export default function App() {
       </nav>
 
       <main style={{ flex: 1, padding: '24px 32px 32px' }}>
-        <BackBar />
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/login" element={<Login />} />
@@ -193,6 +196,7 @@ export default function App() {
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/library" element={<Library />} />
           <Route path="/playlists" element={<Playlists />} />
+          <Route path="/pricing" element={<Pricing />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/dashboard" element={user ? <Dashboard /> : <Navigate to="/login" />} />
           <Route path="/profile" element={user ? <Profile /> : <Navigate to="/login" />} />

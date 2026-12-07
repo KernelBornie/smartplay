@@ -29,7 +29,7 @@ app.use(helmet({
 app.use(cors({
   origin: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id', 'x-correlation-id'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id', 'x-correlation-id', 'stripe-signature'],
   credentials: true
 }));
 
@@ -89,12 +89,19 @@ if (fs.existsSync(aistudioAssetsDir)) {
   app.use('/assets/aistudio', express.static(aistudioAssetsDir));
 }
 
+// ═══════════════ STRIPE WEBHOOK (raw body required BEFORE express.json) ═══════════════
+const subscriptionsRouter = require('./routes/subscriptions');
+app.post('/api/subscriptions/webhook', express.raw({ type: 'application/json' }), subscriptionsRouter.handleStripeWebhook);
+
 // ═══════════════ BODY PARSING ═══════════════
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // ═══════════════ AUTH ═══════════════
 app.use('/auth', authLimiter, require('./routes/auth'));
+
+// ═══════════════ SUBSCRIPTIONS & BILLING ═══════════════
+app.use('/api/subscriptions', subscriptionsRouter);
 
 // ═══════════════ MUSIC ROUTES (mounted directly for single-port AI Studio runtime) ═══════════════
 const songsRouter = require('../../music-service/src/routes/songs');

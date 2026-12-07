@@ -169,7 +169,7 @@ export default function Upload() {
     <div style={{ maxWidth: '500px', margin: '40px auto', color: '#fff' }}>
       <h2>Upload Your Music</h2>
       <p style={{ color: '#888' }}>
-        Upload songs (works online or 100% offline) and earn ${Number(settings?.streamRate ?? 0.004)} per stream and ${Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download.
+        Upload songs (works online or 100% offline) and earn ZMW {Number(settings?.streamRate ?? 0.004)} per stream and ZMW {Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download.
       </p>
       {isOfflineSessionOnline && (
         <div style={{ background: '#f39c1222', border: '1px solid #f39c1244', color: '#f39c12', padding: '12px', borderRadius: '8px', marginBottom: '16px', marginTop: '12px', fontSize: '13px' }}>
@@ -238,8 +238,8 @@ export default function Upload() {
       </form>
       <div style={{ marginTop: '24px', padding: '16px', background: '#111', borderRadius: '8px' }}>
         <h4 style={{ color: '#f39c12', marginBottom: '8px' }}>💰 Monetization</h4>
-        <p style={{ color: '#888', fontSize: '13px' }}>• ${Number(settings?.streamRate ?? 0.004)} per stream</p>
-        <p style={{ color: '#888', fontSize: '13px' }}>• ${Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download</p>
+        <p style={{ color: '#888', fontSize: '13px' }}>• ZMW {Number(settings?.streamRate ?? 0.004)} per stream</p>
+        <p style={{ color: '#888', fontSize: '13px' }}>• ZMW {Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download</p>
         <p style={{ color: '#888', fontSize: '13px' }}>• {settings?.autoApproveSongs ? 'Auto-approve enabled for new tracks' : 'Tracks reviewed by admin before publishing'}</p>
         <p style={{ color: '#888', fontSize: '13px' }}>• Works offline & syncs when online</p>
       </div>

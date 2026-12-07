@@ -14,7 +14,7 @@ import {
   getStoredToken,
   getSyncQueue
 } from '../services/offlineEngine';
-import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview } from '../components/AdminPanels';
+import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview, SubscriptionsRevenuePanel } from '../components/AdminPanels';
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -24,7 +24,8 @@ export default function Dashboard() {
   const [allUsers, setAllUsers] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
   const [appSettings, setAppSettings] = useState(null);
-  const [adminSection, setAdminSection] = useState('songs'); // 'songs' | 'activity' | 'users' | 'settings'
+  const [subscriptionSummary, setSubscriptionSummary] = useState(null);
+  const [adminSection, setAdminSection] = useState('songs'); // 'songs' | 'subscriptions' | 'activity' | 'users' | 'settings'
   const [statusFilter, setStatusFilter] = useState('pending'); // 'all' | 'pending' | 'approved' | 'rejected'
   const [songSearch, setSongSearch] = useState('');
   const [selectedSongIds, setSelectedSongIds] = useState([]);
@@ -51,6 +52,9 @@ export default function Dashboard() {
     }
     if (dash?.settings) {
       setAppSettings(dash.settings);
+    }
+    if (dash?.subscriptionSummary) {
+      setSubscriptionSummary(dash.subscriptionSummary);
     }
     return Array.isArray(dash?.allSongs);
   };
@@ -106,6 +110,12 @@ export default function Dashboard() {
           try {
             const setRes = await api.get('/admin/settings');
             setAppSettings(setRes.data?.data || null);
+          } catch {}
+        }
+        if (!dash?.subscriptionSummary) {
+          try {
+            const subRes = await api.get('/api/subscriptions/admin/summary');
+            setSubscriptionSummary(subRes.data?.data || null);
           } catch {}
         }
       }
@@ -263,12 +273,19 @@ export default function Dashboard() {
 
   const handleBulkSelectedAction = async (action, targetIds) => {
     if (!Array.isArray(targetIds) || targetIds.length === 0) return;
-    setBusyId(action === 'approve' ? 'BULK_APPROVE' : 'BULK_REJECT');
+    const bulkState =
+      action === 'approve' ? 'BULK_APPROVE' : action === 'reject' ? 'BULK_REJECT' : 'BULK_DELETE';
+    setBusyId(bulkState);
     setActionNotice('');
     try {
       const serverIds = targetIds.filter((id) => !String(id).startsWith('off_'));
       const offIds = targetIds.filter((id) => String(id).startsWith('off_'));
-      const endpoint = action === 'approve' ? '/admin/approve-songs' : '/admin/reject-songs';
+      const endpoint =
+        action === 'approve'
+          ? '/admin/approve-songs'
+          : action === 'reject'
+            ? '/admin/reject-songs'
+            : '/admin/delete-songs';
       if (serverIds.length > 0) {
         await api.post(endpoint, { songIds: serverIds });
       }
@@ -279,7 +296,9 @@ export default function Dashboard() {
       setActionNotice(
         action === 'approve'
           ? `Approved ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'} and published to Library!`
-          : `Rejected ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'}.`
+          : action === 'reject'
+            ? `Rejected ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'}.`
+            : `Deleted ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'}.`
       );
       await fetchDashboard();
     } catch (err) {
@@ -385,21 +404,26 @@ export default function Dashboard() {
       )
     : statusBaseSongs;
 
-  const pendingIdSet = new Set(pendingSongs.map((s) => s._id));
-  const selectedPendingIds = selectedSongIds.filter((id) => pendingIdSet.has(id));
-  const visiblePendingSongs = filteredSongs.filter((s) => s.status === 'pending');
-  const visiblePendingIds = visiblePendingSongs.map((s) => s._id);
-  const selectedVisibleCount = visiblePendingIds.filter((id) => selectedPendingIds.includes(id)).length;
-  const allVisiblePendingSelected = visiblePendingIds.length > 0 && selectedVisibleCount === visiblePendingIds.length;
-  const someVisiblePendingSelected = selectedVisibleCount > 0 && selectedVisibleCount < visiblePendingIds.length;
-  const bulkBusy = busyId === 'ALL' || busyId === 'BULK_APPROVE' || busyId === 'BULK_REJECT';
+  const visibleSongIds = filteredSongs.map((s) => s._id);
+  const visibleIdSet = new Set(visibleSongIds);
+  const selectedVisibleIds = selectedSongIds.filter((id) => visibleIdSet.has(id));
+  const selectedVisibleSongs = filteredSongs.filter((s) => selectedVisibleIds.includes(s._id));
+  const selectedApprovableIds = selectedVisibleSongs
+    .filter((s) => (s.status || 'approved') !== 'approved')
+    .map((s) => s._id);
+  const selectedRejectableIds = selectedVisibleSongs
+    .filter((s) => s.status !== 'rejected')
+    .map((s) => s._id);
+  const allVisibleSelected = visibleSongIds.length > 0 && selectedVisibleIds.length === visibleSongIds.length;
+  const someVisibleSelected = selectedVisibleIds.length > 0 && selectedVisibleIds.length < visibleSongIds.length;
+  const bulkBusy =
+    busyId === 'ALL' || busyId === 'BULK_APPROVE' || busyId === 'BULK_REJECT' || busyId === 'BULK_DELETE';
 
-  const toggleSelectAllVisiblePending = () => {
-    if (allVisiblePendingSelected) {
-      const visibleSet = new Set(visiblePendingIds);
-      setSelectedSongIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedSongIds((prev) => prev.filter((id) => !visibleIdSet.has(id)));
     } else {
-      setSelectedSongIds((prev) => Array.from(new Set([...prev.filter((id) => pendingIdSet.has(id)), ...visiblePendingIds])));
+      setSelectedSongIds((prev) => Array.from(new Set([...prev, ...visibleSongIds])));
     }
   };
 
@@ -452,7 +476,7 @@ export default function Dashboard() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '15px', marginBottom: '20px' }}>
                 {[
                   { label: 'Total Plays', value: data.totalPlays, color: '#1db954' },
-                  { label: 'Earnings', value: `$${data.totalEarnings?.toFixed(2)}`, color: '#f39c12' },
+                  { label: 'Earnings', value: `ZMW ${Number(data.totalEarnings || 0).toFixed(2)}`, color: '#f39c12' },
                   { label: 'Pending', value: data.pendingSongs, color: '#e74c3c' }
                 ].map((item, i) => (
                   <motion.div key={i} whileHover={{ scale: 1.02 }} style={{ background: '#111', padding: '20px', borderRadius: '10px', textAlign: 'center' }}>
@@ -473,7 +497,7 @@ export default function Dashboard() {
                     )}
                     <span>{song.title} <span style={{ color: '#888' }}>({song.status})</span></span>
                   </div>
-                  <span style={{ color: '#1db954' }}>${song.revenue?.toFixed(2)}</span>
+                  <span style={{ color: '#1db954' }}>ZMW {Number(song.revenue || 0).toFixed(2)}</span>
                 </motion.div>
               ))}
               <div style={{ display: 'flex', gap: '16px', marginTop: '15px' }}>
@@ -490,7 +514,12 @@ export default function Dashboard() {
                   { label: 'Users', value: allUsers.length || data.stats?.totalUsers || 0, color: '#1db954' },
                   { label: 'Approved', value: approvedSongs.length, color: '#3498db' },
                   { label: 'Pending', value: pendingSongs.length, color: '#e74c3c' },
-                  { label: 'Plays', value: data.stats?.totalStreams ?? 0, color: '#f39c12' }
+                  { label: 'Plays', value: data.stats?.totalStreams ?? 0, color: '#f39c12' },
+                  {
+                    label: 'Subscribers / MRR',
+                    value: `${subscriptionSummary?.activeSubscribers ?? data.stats?.activeSubscribers ?? 0} · ZMW ${Number(subscriptionSummary?.mrr ?? data.stats?.mrr ?? 0).toFixed(2)}`,
+                    color: '#bb86fc'
+                  }
                 ].map((item, i) => (
                   <motion.div key={i} whileHover={{ scale: 1.02 }} style={{ background: '#111', padding: '20px', borderRadius: '10px', textAlign: 'center' }}>
                     <div style={{ fontSize: '24px', color: item.color }}>{item.value}</div>
@@ -503,6 +532,7 @@ export default function Dashboard() {
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '18px' }}>
                 {[
                   { id: 'songs', label: `🎵 Songs & Approvals (${allSongs.length})` },
+                  { id: 'subscriptions', label: `💳 Subscriptions (${subscriptionSummary?.activeSubscribers ?? data.stats?.activeSubscribers ?? 0})` },
                   { id: 'activity', label: `📜 Activity Log (${activityLogs.length})` },
                   { id: 'users', label: `👥 Users (${allUsers.length})` },
                   { id: 'settings', label: '⚙️ Settings' }
@@ -641,7 +671,7 @@ export default function Dashboard() {
                     </div>
                   </div>
 
-                  {visiblePendingSongs.length > 0 && (
+                  {filteredSongs.length > 0 && (
                     <div
                       style={{
                         display: 'flex',
@@ -650,7 +680,7 @@ export default function Dashboard() {
                         flexWrap: 'wrap',
                         gap: '10px',
                         background: '#181818',
-                        border: selectedPendingIds.length > 0 ? '1px solid #1db95466' : '1px solid #262626',
+                        border: selectedVisibleIds.length > 0 ? '1px solid #1db95466' : '1px solid #262626',
                         borderRadius: '10px',
                         padding: '10px 14px',
                         marginBottom: '12px'
@@ -659,56 +689,77 @@ export default function Dashboard() {
                       <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', color: '#e5e5e5' }}>
                         <input
                           type="checkbox"
-                          checked={allVisiblePendingSelected}
+                          checked={allVisibleSelected}
                           ref={(el) => {
-                            if (el) el.indeterminate = someVisiblePendingSelected;
+                            if (el) el.indeterminate = someVisibleSelected;
                           }}
-                          onChange={toggleSelectAllVisiblePending}
+                          onChange={toggleSelectAllVisible}
                           style={{ width: '16px', height: '16px', accentColor: '#1db954', cursor: 'pointer' }}
                         />
-                        <span>Select All Pending ({visiblePendingSongs.length})</span>
-                        {selectedPendingIds.length > 0 && (
+                        <span>Select All ({filteredSongs.length})</span>
+                        {selectedVisibleIds.length > 0 && (
                           <span style={{ fontSize: '12px', color: '#1db954', fontWeight: 'bold' }}>
-                            · {selectedPendingIds.length} selected
+                            · {selectedVisibleIds.length} selected
                           </span>
                         )}
                       </label>
                       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        {(statusFilter === 'pending' || statusFilter === 'rejected' || statusFilter === 'all') && (
+                          <button
+                            type="button"
+                            onClick={() => handleBulkSelectedAction('approve', selectedApprovableIds)}
+                            disabled={selectedApprovableIds.length === 0 || bulkBusy}
+                            style={{
+                              padding: '7px 14px',
+                              background: selectedApprovableIds.length > 0 ? '#1db954' : '#222',
+                              color: selectedApprovableIds.length > 0 ? '#000' : '#666',
+                              border: 'none',
+                              borderRadius: '8px',
+                              fontWeight: 'bold',
+                              fontSize: '12px',
+                              cursor: selectedApprovableIds.length > 0 && !bulkBusy ? 'pointer' : 'not-allowed'
+                            }}
+                          >
+                            {busyId === 'BULK_APPROVE' ? 'Approving...' : `✓ Approve Selected (${selectedApprovableIds.length})`}
+                          </button>
+                        )}
+                        {(statusFilter === 'pending' || statusFilter === 'approved' || statusFilter === 'all') && (
+                          <button
+                            type="button"
+                            onClick={() => handleBulkSelectedAction('reject', selectedRejectableIds)}
+                            disabled={selectedRejectableIds.length === 0 || bulkBusy}
+                            style={{
+                              padding: '7px 14px',
+                              background: selectedRejectableIds.length > 0 ? '#f39c1222' : '#222',
+                              color: selectedRejectableIds.length > 0 ? '#f39c12' : '#666',
+                              border: selectedRejectableIds.length > 0 ? '1px solid #f39c1255' : '1px solid #333',
+                              borderRadius: '8px',
+                              fontWeight: 'bold',
+                              fontSize: '12px',
+                              cursor: selectedRejectableIds.length > 0 && !bulkBusy ? 'pointer' : 'not-allowed'
+                            }}
+                          >
+                            {busyId === 'BULK_REJECT' ? 'Rejecting...' : `✕ Reject Selected (${selectedRejectableIds.length})`}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleBulkSelectedAction('approve', selectedPendingIds)}
-                          disabled={selectedPendingIds.length === 0 || bulkBusy}
+                          onClick={() => handleBulkSelectedAction('delete', selectedVisibleIds)}
+                          disabled={selectedVisibleIds.length === 0 || bulkBusy}
                           style={{
                             padding: '7px 14px',
-                            background: selectedPendingIds.length > 0 ? '#1db954' : '#222',
-                            color: selectedPendingIds.length > 0 ? '#000' : '#666',
+                            background: selectedVisibleIds.length > 0 ? '#e74c3c' : '#222',
+                            color: selectedVisibleIds.length > 0 ? '#fff' : '#666',
                             border: 'none',
                             borderRadius: '8px',
                             fontWeight: 'bold',
                             fontSize: '12px',
-                            cursor: selectedPendingIds.length > 0 && !bulkBusy ? 'pointer' : 'not-allowed'
+                            cursor: selectedVisibleIds.length > 0 && !bulkBusy ? 'pointer' : 'not-allowed'
                           }}
                         >
-                          {busyId === 'BULK_APPROVE' ? 'Approving...' : `✓ Approve Selected (${selectedPendingIds.length})`}
+                          {busyId === 'BULK_DELETE' ? 'Deleting...' : `🗑 Delete Selected (${selectedVisibleIds.length})`}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleBulkSelectedAction('reject', selectedPendingIds)}
-                          disabled={selectedPendingIds.length === 0 || bulkBusy}
-                          style={{
-                            padding: '7px 14px',
-                            background: selectedPendingIds.length > 0 ? '#e74c3c22' : '#222',
-                            color: selectedPendingIds.length > 0 ? '#e74c3c' : '#666',
-                            border: selectedPendingIds.length > 0 ? '1px solid #e74c3c55' : '1px solid #333',
-                            borderRadius: '8px',
-                            fontWeight: 'bold',
-                            fontSize: '12px',
-                            cursor: selectedPendingIds.length > 0 && !bulkBusy ? 'pointer' : 'not-allowed'
-                          }}
-                        >
-                          {busyId === 'BULK_REJECT' ? 'Rejecting...' : `✕ Reject Selected (${selectedPendingIds.length})`}
-                        </button>
-                        {selectedPendingIds.length > 0 && (
+                        {selectedVisibleIds.length > 0 && (
                           <button
                             type="button"
                             onClick={() => setSelectedSongIds([])}
@@ -746,8 +797,7 @@ export default function Dashboard() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       {filteredSongs.map((song) => {
                         const status = song.status || 'approved';
-                        const isPending = status === 'pending';
-                        const isSelected = isPending && selectedPendingIds.includes(song._id);
+                        const isSelected = selectedVisibleIds.includes(song._id);
                         const isOfflineQueued = String(song._id).startsWith('off_') || song.offlineCreated;
                         const isHovered = hoveredSongId === song._id;
                         return (
@@ -771,15 +821,13 @@ export default function Dashboard() {
                           >
                             <TrackMetadataPreview song={song} visible={isHovered} />
                             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
-                              {isPending && (
-                                <input
-                                  type="checkbox"
-                                  aria-label={`Select ${song.title}`}
-                                  checked={isSelected}
-                                  onChange={() => toggleSongSelection(song._id)}
-                                  style={{ width: '17px', height: '17px', accentColor: '#1db954', cursor: 'pointer', flexShrink: 0 }}
-                                />
-                              )}
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${song.title}`}
+                                checked={isSelected}
+                                onChange={() => toggleSongSelection(song._id)}
+                                style={{ width: '17px', height: '17px', accentColor: '#1db954', cursor: 'pointer', flexShrink: 0 }}
+                              />
                               {song.coverImage ? (
                                 <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '40px', height: '40px', borderRadius: '6px', objectFit: 'cover' }} />
                               ) : (
@@ -883,6 +931,16 @@ export default function Dashboard() {
                     onRoleChange={handleRoleChange}
                     onToggleFreeze={handleToggleFreeze}
                     onDeleteUser={handleDeleteUser}
+                  />
+                </div>
+              )}
+
+              {adminSection === 'subscriptions' && (
+                <div style={{ marginBottom: '20px' }}>
+                  <SubscriptionsRevenuePanel
+                    summary={subscriptionSummary}
+                    onRefresh={fetchDashboard}
+                    refreshing={retrying}
                   />
                 </div>
               )}

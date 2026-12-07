@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { resolveAssetUrl } from '../config';
@@ -6,7 +7,9 @@ import { ProfilePictureDialog } from '../components/AdminPanels';
 
 export default function Profile() {
   const { user, updateSessionUser } = useAuth();
+  const navigate = useNavigate();
   const [profile, setProfile] = useState(null);
+  const [billingBusy, setBillingBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
   const [notice, setNotice] = useState('');
@@ -63,19 +66,48 @@ export default function Profile() {
 
   const upgradeToPremium = async () => {
     setError('');
+    setBillingBusy(true);
     try {
-      const plans = await api.get('/auth/plans');
-      const premiumPlan = plans.data.data.find(p => p.name === 'premium');
-      if (premiumPlan) {
-        const res = await api.post('/auth/subscribe', { planId: premiumPlan._id });
-        if (res.data?.data) {
-          setProfile(res.data.data);
-          setForm(res.data.data);
-        }
-        setNotice('Upgraded to Premium!');
+      const cfgRes = await api.get('/api/subscriptions/config');
+      const plans = cfgRes.data?.data?.plans || [];
+      const premiumPlan = plans.find((p) => p.name === 'premium');
+      if (!cfgRes.data?.data?.stripeConfigured || !premiumPlan) {
+        navigate('/pricing');
+        return;
+      }
+      const res = await api.post('/api/subscriptions/checkout', {
+        planId: premiumPlan._id,
+        billingCycle: 'monthly'
+      });
+      const url = res.data?.data?.url;
+      if (url && window.self === window.top) {
+        window.location.assign(url);
+      } else {
+        navigate('/pricing');
       }
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Upgrade failed');
+      setError(err.response?.data?.error?.message || 'Upgrade requires Stripe checkout.');
+      navigate('/pricing');
+    } finally {
+      setBillingBusy(false);
+    }
+  };
+
+  const openBillingPortal = async () => {
+    setError('');
+    setBillingBusy(true);
+    try {
+      const res = await api.post('/api/subscriptions/portal');
+      const url = res.data?.data?.url;
+      if (url && window.self === window.top) {
+        window.location.assign(url);
+      } else {
+        navigate('/pricing');
+      }
+    } catch (err) {
+      setError(err.response?.data?.error?.message || 'Could not open billing portal');
+    } finally {
+      setBillingBusy(false);
     }
   };
 
@@ -188,20 +220,46 @@ export default function Profile() {
                 </span>
               )}
             </p>
-            <p><strong>Plan:</strong> {profile.plan?.name || 'Free'}</p>
-            {profile.plan?.name === 'premium' && profile.planExpiresAt && <p><strong>Expires:</strong> {new Date(profile.planExpiresAt).toLocaleDateString()}</p>}
+            <p>
+              <strong>Plan:</strong> {profile.plan?.displayName || profile.plan?.name || 'Free'}
+              {profile.subscriptionStatus && profile.subscriptionStatus !== 'none' && (
+                <span style={{ marginLeft: '8px', fontSize: '12px', color: '#1db954' }}>
+                  ({profile.cancelAtPeriodEnd ? 'canceling at period end' : profile.subscriptionStatus})
+                </span>
+              )}
+            </p>
+            {profile.plan?.name !== 'free' && profile.planExpiresAt && (
+              <p><strong>{profile.cancelAtPeriodEnd ? 'Ends:' : 'Renews:'}</strong> {new Date(profile.planExpiresAt).toLocaleDateString()}</p>
+            )}
             <p><strong>DOB:</strong> {profile.dateOfBirth ? new Date(profile.dateOfBirth).toLocaleDateString() : 'Not set'}</p>
             <p><strong>Bio:</strong> {profile.bio || 'No bio'}</p>
-            <button onClick={() => setEditing(true)} style={{ padding: '10px', background: '#333', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Edit Profile</button>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button onClick={() => setEditing(true)} style={{ padding: '10px 16px', background: '#333', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Edit Profile</button>
+              <Link to="/pricing" style={{ padding: '10px 16px', background: '#1db95422', color: '#1db954', border: '1px solid #1db95444', borderRadius: '6px', fontWeight: 'bold', textDecoration: 'none' }}>
+                💎 View Plans
+              </Link>
+              {profile.stripeCustomerId && (
+                <button onClick={openBillingPortal} disabled={billingBusy} style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '6px', cursor: 'pointer' }}>
+                  {billingBusy ? 'Opening...' : '💳 Manage Billing'}
+                </button>
+              )}
+            </div>
           </div>
         );
       })()}
 
       {(profile.plan?.name === 'free' || !profile.plan?.name) && (
-        <div style={{ marginTop: '20px', padding: '15px', background: '#f39c1222', borderRadius: '8px' }}>
-          <h3 style={{ color: '#f39c12' }}>Upgrade to Premium</h3>
-          <p>Ad-free streaming, HD quality, offline downloads, and more!</p>
-          <button onClick={upgradeToPremium} style={{ padding: '10px 20px', background: '#f39c12', color: '#000', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>Upgrade for $9.99/month</button>
+        <div style={{ marginTop: '20px', padding: '16px', background: '#f39c1222', border: '1px solid #f39c1244', borderRadius: '10px' }}>
+          <h3 style={{ color: '#f39c12', margin: '0 0 6px' }}>Upgrade to Premium or Pro Artist</h3>
+          <p style={{ margin: '0 0 12px', color: '#ddd', fontSize: '14px' }}>Ad-free 320kbps HD streaming, unlimited offline downloads, and creator tools starting at ZMW 150.00/month.</p>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button onClick={upgradeToPremium} disabled={billingBusy} style={{ padding: '10px 20px', background: '#f39c12', color: '#000', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>
+              {billingBusy ? 'Starting Checkout...' : 'Subscribe — ZMW 150.00/month'}
+            </button>
+            <Link to="/pricing" style={{ padding: '10px 16px', background: '#222', color: '#fff', borderRadius: '8px', textDecoration: 'none', fontSize: '13px', fontWeight: '600' }}>
+              Compare All Plans
+            </Link>
+          </div>
         </div>
       )}
     </div>

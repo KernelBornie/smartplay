@@ -1,8 +1,13 @@
 const mongoose = require('mongoose');
 
 const planSchema = new mongoose.Schema({
-  name: { type: String, required: true, enum: ['free', 'premium'] },
+  name: { type: String, required: true, enum: ['free', 'premium', 'pro_artist'] },
+  displayName: { type: String, default: '' },
+  description: { type: String, default: '' },
   price: { type: Number, default: 0 },
+  annualPrice: { type: Number, default: 0 },
+  stripeMonthlyPriceId: { type: String, default: '' },
+  stripeAnnualPriceId: { type: String, default: '' },
   features: {
     streamingQuality: { type: String, default: '128kbps' },
     downloadEnabled: { type: Boolean, default: false },

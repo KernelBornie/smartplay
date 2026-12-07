@@ -287,7 +287,20 @@ router.get('/plans', async (req, res, next) => {
     if (!isDBConnected()) {
       return res.json({ success: true, data: mockStore.plans });
     }
-    const plans = await Plan.find();
+    let plans = await Plan.find().sort({ price: 1 });
+    if (plans.length === 0) {
+      for (const p of mockStore.plans) {
+        await Plan.create({
+          name: p.name,
+          displayName: p.displayName,
+          description: p.description,
+          price: p.price,
+          annualPrice: p.annualPrice,
+          features: p.features
+        }).catch(() => {});
+      }
+      plans = await Plan.find().sort({ price: 1 });
+    }
     res.json({ success: true, data: plans });
   } catch (err) {
     next(err);
@@ -300,23 +313,48 @@ router.post('/subscribe', async (req, res, next) => {
     if (!token) return res.status(401).json({ success: false, message: 'Unauthorized' });
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
     const { planId } = req.body;
+    if (!planId || typeof planId !== 'string') {
+      return res.status(400).json({ success: false, error: { message: 'Valid planId is required' } });
+    }
 
     if (!isDBConnected()) {
       const plan = mockStore.plans.find(p => p._id === planId);
-      if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
+      if (!plan) return res.status(404).json({ success: false, error: { message: 'Plan not found' } });
+      if (Number(plan.price || 0) > 0) {
+        return res.status(402).json({
+          success: false,
+          error: {
+            code: 'PAYMENT_REQUIRED',
+            message: 'Paid subscriptions require Stripe checkout payment. Visit /pricing to subscribe.'
+          }
+        });
+      }
       const user = mockStore.users.find(u => u._id === decoded.id);
-      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+      if (!user) return res.status(404).json({ success: false, error: { message: 'User not found' } });
       user.plan = plan._id;
-      user.planExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      user.planExpiresAt = null;
+      user.subscriptionStatus = 'none';
+      user.cancelAtPeriodEnd = false;
       mockStore.saveStore();
       return res.json({ success: true, data: mockStore.sanitizeUser(user, true) });
     }
 
     const plan = await Plan.findById(planId);
-    if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
+    if (!plan) return res.status(404).json({ success: false, error: { message: 'Plan not found' } });
+    if (Number(plan.price || 0) > 0) {
+      return res.status(402).json({
+        success: false,
+        error: {
+          code: 'PAYMENT_REQUIRED',
+          message: 'Paid subscriptions require Stripe checkout payment. Visit /pricing to subscribe.'
+        }
+      });
+    }
     const user = await User.findByIdAndUpdate(decoded.id, {
       plan: plan._id,
-      planExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+      planExpiresAt: null,
+      subscriptionStatus: 'none',
+      cancelAtPeriodEnd: false
     }, { new: true }).populate('plan').select('-password');
     res.json({ success: true, data: user });
   } catch (err) {

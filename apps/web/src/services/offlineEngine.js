@@ -38,12 +38,16 @@ const DEFAULT_APP_SETTINGS = {
 
 const FREE_PLAN_ID = '650000000000000000000001';
 const PREMIUM_PLAN_ID = '650000000000000000000002';
+const PRO_ARTIST_PLAN_ID = '650000000000000000000003';
 
 const DEFAULT_PLANS = [
   {
     _id: FREE_PLAN_ID,
     name: 'free',
+    displayName: 'Free Listener',
+    description: 'Ad-supported streaming and starter uploads.',
     price: 0,
+    annualPrice: 0,
     features: {
       streamingQuality: '128kbps',
       downloadEnabled: false,
@@ -56,11 +60,30 @@ const DEFAULT_PLANS = [
   {
     _id: PREMIUM_PLAN_ID,
     name: 'premium',
-    price: 9.99,
+    displayName: 'Premium Listener',
+    description: 'Ad-free 320kbps HD audio, unlimited offline downloads, and lock-screen playback.',
+    price: 150,
+    annualPrice: 1440,
     features: {
       streamingQuality: '320kbps',
       downloadEnabled: true,
       uploadLimit: 100,
+      adFree: true,
+      offlineMode: true,
+      analyticsAccess: true
+    }
+  },
+  {
+    _id: PRO_ARTIST_PLAN_ID,
+    name: 'pro_artist',
+    displayName: 'Pro Artist & Creator',
+    description: 'Unlimited track uploads, priority admin review, full revenue analytics, and Premium listening.',
+    price: 300,
+    annualPrice: 2880,
+    features: {
+      streamingQuality: '320kbps',
+      downloadEnabled: true,
+      uploadLimit: 1000,
       adFree: true,
       offlineMode: true,
       analyticsAccess: true
@@ -451,6 +474,20 @@ export function enqueueSyncAction(action) {
   enqueueOfflineSubmissionIDB(entry).catch(() => {});
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: queue.length } }));
+  }
+}
+
+function removeQueuedUploadsBySongIds(songIds) {
+  const idSet = new Set((songIds || []).map((id) => String(id)));
+  if (idSet.size === 0) return;
+  const queue = getSyncQueue();
+  const filtered = queue.filter((item) => !(item.type === 'UPLOAD_SONG' && idSet.has(String(item.songId))));
+  if (filtered.length !== queue.length) {
+    writeJSON(SYNC_QUEUE_KEY, filtered);
+    replaceOfflineSyncQueueIDB(filtered).catch(() => {});
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: filtered.length } }));
+    }
   }
 }
 
@@ -1162,13 +1199,18 @@ export async function handleOfflineRequest(config) {
     const plans = readJSON(PLANS_KEY, DEFAULT_PLANS);
     const plan = plans.find((p) => p._id === body.planId);
     if (!plan) throw makeHttpError(404, 'Plan not found');
+    if (Number(plan.price || 0) > 0) {
+      throw makeHttpError(402, 'Paid subscriptions require online Stripe checkout.');
+    }
 
     const users = readJSON(USERS_KEY, DEFAULT_USERS);
     const idx = users.findIndex((u) => u._id === user._id);
     const updatedUser = {
       ...user,
       plan: plan._id,
-      planExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+      planExpiresAt: null,
+      subscriptionStatus: 'none',
+      cancelAtPeriodEnd: false
     };
     if (idx >= 0) users[idx] = updatedUser;
     else users.push(updatedUser);
@@ -1450,6 +1492,52 @@ export async function handleOfflineRequest(config) {
     return ok({ success: true, rejectedCount: titles.length });
   }
 
+  if (path === '/admin/delete-songs' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const rawIds = Array.isArray(body.songIds) ? body.songIds : [];
+    const ids = Array.from(new Set(rawIds.map((id) => String(id).trim()).filter(Boolean)));
+    if (ids.length === 0) throw makeHttpError(400, 'Select at least one song to delete');
+    const idSet = new Set(ids);
+    const songs = getAllOfflineSongs();
+    const removedTitles = [];
+    const serverIds = [];
+    const offlineDeletedIds = [];
+    const remaining = [];
+    songs.forEach((s) => {
+      if (idSet.has(String(s._id))) {
+        removedTitles.push(s.title);
+        if (String(s._id).startsWith('off_')) {
+          offlineDeletedIds.push(s._id);
+          removePendingSongMetadataIDB(s._id).catch(() => {});
+        } else {
+          serverIds.push(s._id);
+        }
+      } else {
+        remaining.push(s);
+      }
+    });
+    saveAllOfflineSongs(remaining);
+    if (offlineDeletedIds.length > 0) {
+      removeQueuedUploadsBySongIds(offlineDeletedIds);
+    }
+    if (removedTitles.length > 0) {
+      logOfflineActivity({
+        action: 'songs_bulk_deleted',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${removedTitles.length} selected tracks`,
+        actor: user,
+        details: `Bulk-deleted ${removedTitles.length} ${removedTitles.length === 1 ? 'track' : 'tracks'}: ${removedTitles.slice(0, 5).join(', ')}`
+      });
+    }
+    if (serverIds.length > 0) {
+      enqueueSyncAction({ type: 'ADMIN_DELETE_SONGS', payload: { songIds: serverIds } });
+    }
+    return ok({ success: true, deletedCount: removedTitles.length });
+  }
+
   if (path === '/admin/reject-song' && method === 'POST') {
     const user = getCurrentOfflineUser();
     if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
@@ -1518,6 +1606,9 @@ export async function handleOfflineRequest(config) {
     if (filtered.length === songs.length) throw makeHttpError(404, 'Song not found');
     saveAllOfflineSongs(filtered);
     removePendingSongMetadataIDB(id).catch(() => {});
+    if (String(id).startsWith('off_')) {
+      removeQueuedUploadsBySongIds([id]);
+    }
     logOfflineActivity({
       action: 'song_deleted',
       category: 'songs',
@@ -1787,6 +1878,9 @@ export async function flushSyncQueue(apiClient) {
           syncedCount += 1;
         } else if (item.type === 'ADMIN_DELETE_SONG') {
           await apiClient.delete(`/admin/songs/${item.payload.songId}`);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_DELETE_SONGS') {
+          await apiClient.post('/admin/delete-songs', item.payload);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_FREEZE_USER') {
           await apiClient.post(`/admin/users/${item.payload.userId}/freeze`);

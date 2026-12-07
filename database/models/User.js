@@ -21,6 +21,15 @@ const userSchema = new mongoose.Schema({
   },
   plan: { type: mongoose.Schema.Types.ObjectId, ref: 'Plan' },
   planExpiresAt: { type: Date },
+  stripeCustomerId: { type: String, default: '' },
+  stripeSubscriptionId: { type: String, default: '' },
+  subscriptionStatus: {
+    type: String,
+    enum: ['none', 'active', 'trialing', 'past_due', 'canceled'],
+    default: 'none'
+  },
+  billingCycle: { type: String, enum: ['monthly', 'annual'], default: 'monthly' },
+  cancelAtPeriodEnd: { type: Boolean, default: false },
   totalStreams: { type: Number, default: 0 },
   totalDownloads: { type: Number, default: 0 },
   totalEarnings: { type: Number, default: 0 },

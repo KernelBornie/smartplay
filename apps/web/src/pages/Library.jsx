@@ -410,7 +410,7 @@ export default function Library() {
                 ⬇ {currentTrack.downloads} downloads
               </span>
               <span style={{ background: '#f39c1222', color: '#f39c12', padding: '4px 12px', borderRadius: '12px', fontSize: '13px' }}>
-                ${currentTrack.revenue?.toFixed(2)} earned
+                ZMW {Number(currentTrack.revenue || 0).toFixed(2)} earned
               </span>
             </div>
           )}
@@ -519,7 +519,7 @@ export default function Library() {
                   ) : (
                     <>
                       <span style={{ color: '#f39c12', fontSize: '13px', fontWeight: 'bold' }}>
-                        ${song.revenue?.toFixed(2)}
+                        ZMW {Number(song.revenue || 0).toFixed(2)}
                       </span>
                       <button
                         onClick={() => toggleOfflineSave(song)}

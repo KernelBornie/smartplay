@@ -3,9 +3,11 @@ const router = express.Router();
 const { AppError, logger, isDBConnected } = require('@smartplay/shared');
 const Song = require('../../../../database/models/Song');
 const User = require('../../../../database/models/User');
+const Plan = require('../../../../database/models/Plan');
 const StreamLog = require('../../../../database/models/StreamLog');
 const ActivityLog = require('../../../../database/models/ActivityLog');
 const AppSetting = require('../../../../database/models/AppSetting');
+const SubscriptionTransaction = require('../../../../database/models/SubscriptionTransaction');
 const mockStore = require('../../../../database/mockStore');
 const jwt = require('jsonwebtoken');
 
@@ -144,7 +146,23 @@ router.get('/dashboard', async (req, res, next) => {
         const pendingSongs = mockStore.songs.filter(s => s.status === 'pending').length;
         const totalStreams = mockStore.songs.reduce((acc, s) => acc + (s.plays || 0), 0);
         const totalDownloads = mockStore.songs.reduce((acc, s) => acc + (s.downloads || 0), 0);
-        const totalRevenue = mockStore.songs.reduce((acc, s) => acc + (s.revenue || 0), 0);
+        const totalSongRevenue = mockStore.songs.reduce((acc, s) => acc + (s.revenue || 0), 0);
+        const subscriptionRevenue = mockStore.subscriptionTransactions
+          .filter(t => t.status === 'paid')
+          .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+        const totalRevenue = totalSongRevenue + subscriptionRevenue;
+        const plansById = new Map(mockStore.plans.map(p => [String(p._id), p]));
+        const activePaidUsers = mockStore.users.filter(u => {
+          const pl = plansById.get(String(u.plan));
+          return pl && Number(pl.price) > 0 && u.subscriptionStatus !== 'canceled';
+        });
+        const mrr = activePaidUsers.reduce((sum, u) => {
+          const pl = plansById.get(String(u.plan));
+          if (!pl) return sum;
+          return sum + (u.billingCycle === 'annual'
+            ? Number(pl.annualPrice || pl.price * 12 * 0.8) / 12
+            : Number(pl.price || 0));
+        }, 0);
 
         const artistMap = new Map();
         mockStore.songs.forEach(s => {
@@ -171,7 +189,18 @@ router.get('/dashboard', async (req, res, next) => {
           pendingSongs,
           totalStreams,
           totalDownloads,
-          totalRevenue
+          totalRevenue,
+          subscriptionRevenue: Number(subscriptionRevenue.toFixed(2)),
+          mrr: Number(mrr.toFixed(2)),
+          activeSubscribers: activePaidUsers.length
+        };
+        dashboardData.subscriptionSummary = {
+          stripeConfigured: Boolean((process.env.STRIPE_SECRET_KEY || '').trim()),
+          webhookConfigured: Boolean((process.env.STRIPE_WEBHOOK_SECRET || '').trim()),
+          totalSubscriptionRevenue: Number(subscriptionRevenue.toFixed(2)),
+          mrr: Number(mrr.toFixed(2)),
+          activeSubscribers: activePaidUsers.length,
+          recentTransactions: mockStore.subscriptionTransactions.slice(0, 50)
         };
         dashboardData.topArtists = topArtists;
         dashboardData.genreStats = Array.from(genreMap.values()).sort((a, b) => b.count - a.count).slice(0, 5);
@@ -180,7 +209,7 @@ router.get('/dashboard', async (req, res, next) => {
           song: mockStore.songs.find(s => s._id === l.song) || null,
           user: mockStore.users.find(u => u._id === l.user) ? { username: mockStore.users.find(u => u._id === l.user).username } : null
         }));
-        dashboardData.allUsers = mockStore.users.map(u => mockStore.sanitizeUser(u));
+        dashboardData.allUsers = mockStore.users.map(u => mockStore.sanitizeUser(u, true));
         dashboardData.pendingList = mockStore.songs.filter(s => s.status === 'pending');
         dashboardData.allSongs = mockStore.songs.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
         dashboardData.activityLogs = mockStore.activityLogs.slice(0, 100);
@@ -249,18 +278,49 @@ router.get('/dashboard', async (req, res, next) => {
         .populate('user', 'username')
         .lean();
 
+      const paidPlans = await Plan.find({ price: { $gt: 0 } }).lean();
+      const paidPlanIds = paidPlans.map(p => p._id);
+      const plansById = new Map(paidPlans.map(p => [String(p._id), p]));
+      const [subRevAgg, activeSubUsers, recentSubTx] = await Promise.all([
+        SubscriptionTransaction.aggregate([
+          { $match: { status: 'paid' } },
+          { $group: { _id: null, total: { $sum: '$amount' } } }
+        ]),
+        User.find({ plan: { $in: paidPlanIds }, subscriptionStatus: { $ne: 'canceled' } }).select('plan billingCycle').lean(),
+        SubscriptionTransaction.find().sort({ createdAt: -1 }).limit(50).lean()
+      ]);
+      const subscriptionRevenue = subRevAgg[0]?.total || 0;
+      const mrr = activeSubUsers.reduce((sum, u) => {
+        const pl = plansById.get(String(u.plan));
+        if (!pl) return sum;
+        return sum + (u.billingCycle === 'annual'
+          ? Number(pl.annualPrice || pl.price * 12 * 0.8) / 12
+          : Number(pl.price || 0));
+      }, 0);
+
       dashboardData.stats = {
         totalUsers,
         approvedSongs,
         pendingSongs,
         totalStreams,
         totalDownloads,
-        totalRevenue
+        totalRevenue: totalRevenue + subscriptionRevenue,
+        subscriptionRevenue: Number(subscriptionRevenue.toFixed(2)),
+        mrr: Number(mrr.toFixed(2)),
+        activeSubscribers: activeSubUsers.length
+      };
+      dashboardData.subscriptionSummary = {
+        stripeConfigured: Boolean((process.env.STRIPE_SECRET_KEY || '').trim()),
+        webhookConfigured: Boolean((process.env.STRIPE_WEBHOOK_SECRET || '').trim()),
+        totalSubscriptionRevenue: Number(subscriptionRevenue.toFixed(2)),
+        mrr: Number(mrr.toFixed(2)),
+        activeSubscribers: activeSubUsers.length,
+        recentTransactions: recentSubTx
       };
       dashboardData.topArtists = topArtists;
       dashboardData.genreStats = genreStats;
       dashboardData.recentActivity = recentActivity;
-      dashboardData.allUsers = await User.find().select('-password');
+      dashboardData.allUsers = await User.find().select('-password').populate('plan');
       dashboardData.allSongs = await Song.find().populate('artist', 'username email').sort({ createdAt: -1 });
       dashboardData.pendingList = dashboardData.allSongs.filter(s => s.status === 'pending');
       dashboardData.activityLogs = await ActivityLog.find().sort({ createdAt: -1 }).limit(100).lean();
@@ -545,6 +605,7 @@ router.post('/approve-songs', adminAuth, async (req, res, next) => {
       const targets = mockStore.songs.filter(s => idSet.has(String(s._id)));
       targets.forEach(s => { s.status = 'approved'; });
       if (targets.length > 0) {
+        mockStore.saveStore();
         await logAdminActivity({
           action: 'songs_bulk_approved',
           category: 'songs',
@@ -587,6 +648,7 @@ router.post('/reject-songs', adminAuth, async (req, res, next) => {
       const targets = mockStore.songs.filter(s => idSet.has(String(s._id)));
       targets.forEach(s => { s.status = 'rejected'; });
       if (targets.length > 0) {
+        mockStore.saveStore();
         await logAdminActivity({
           action: 'songs_bulk_rejected',
           category: 'songs',
@@ -614,6 +676,54 @@ router.post('/reject-songs', adminAuth, async (req, res, next) => {
       });
     }
     res.json({ success: true, rejectedCount: targets.length, requestId: req.requestId });
+  } catch (err) { next(err); }
+});
+
+router.post('/delete-songs', adminAuth, async (req, res, next) => {
+  try {
+    const rawIds = Array.isArray(req.body?.songIds) ? req.body.songIds : [];
+    const ids = Array.from(new Set(rawIds.map(id => String(id).trim()).filter(Boolean)));
+    if (ids.length === 0) throw AppError.badRequest('Select at least one song to delete');
+
+    if (!isDBConnected()) {
+      const idSet = new Set(ids);
+      const targets = mockStore.songs.filter(s => idSet.has(String(s._id)));
+      if (targets.length > 0) {
+        mockStore.songs = mockStore.songs.filter(s => !idSet.has(String(s._id)));
+        mockStore.saveStore();
+        await logAdminActivity({
+          action: 'songs_bulk_deleted',
+          category: 'songs',
+          targetType: 'song',
+          targetId: 'bulk',
+          targetTitle: `${targets.length} selected tracks`,
+          actor: req.user,
+          details: `Bulk-deleted ${targets.length} ${targets.length === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}`
+        });
+      }
+      return res.json({
+        success: true,
+        deletedCount: targets.length,
+        deletedIds: targets.map(s => s._id),
+        requestId: req.requestId
+      });
+    }
+
+    const targets = await Song.find({ _id: { $in: ids } });
+    const result = await Song.deleteMany({ _id: { $in: ids } });
+    const deletedCount = result.deletedCount || targets.length;
+    if (deletedCount > 0) {
+      await logAdminActivity({
+        action: 'songs_bulk_deleted',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${deletedCount} selected tracks`,
+        actor: req.user,
+        details: `Bulk-deleted ${deletedCount} ${deletedCount === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}`
+      });
+    }
+    res.json({ success: true, deletedCount, requestId: req.requestId });
   } catch (err) { next(err); }
 });
 
