@@ -165,8 +165,25 @@ export default function Dashboard() {
         fetchDashboard();
       }
     };
+    const onFocusOrVisible = () => {
+      if (user && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+        fetchDashboard();
+      }
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
-    return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const intervalId = window.setInterval(() => {
+      if (user && typeof navigator !== 'undefined' && navigator.onLine) {
+        fetchDashboard();
+      }
+    }, 15000);
+    return () => {
+      window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(intervalId);
+    };
   }, [user, fetchDashboard]);
 
   const handleManualSync = async () => {

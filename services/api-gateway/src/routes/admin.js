@@ -9,6 +9,11 @@ const AppSetting = require('../../../../database/models/AppSetting');
 const mockStore = require('../../../../database/mockStore');
 const jwt = require('jsonwebtoken');
 
+router.use((req, res, next) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  next();
+});
+
 async function logAdminActivity({ action, category, targetType, targetId, targetTitle, actor, details }) {
   try {
     if (!isDBConnected()) {

@@ -475,6 +475,21 @@ export function cacheCredentialsFromOnline(email, password) {
   writeJSON(CREDS_KEY, creds);
 }
 
+export function verifyOfflineUserCredentials(email, password) {
+  if (!email || !password) return null;
+  ensureInitialized();
+  const normalized = email.trim().toLowerCase();
+  const users = readJSON(USERS_KEY, DEFAULT_USERS);
+  const user = users.find((u) => (u.email || '').toLowerCase() === normalized);
+  if (!user) return null;
+  const creds = readJSON(CREDS_KEY, {});
+  const savedHash = creds[normalized];
+  if (savedHash && savedHash !== hashLocalSecret(password)) {
+    return null;
+  }
+  return user;
+}
+
 export function hydrateUserFromOnline(userObj) {
   if (!userObj) return;
   ensureInitialized();

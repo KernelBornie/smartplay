@@ -6,6 +6,7 @@ import {
   saveStoredSession,
   clearStoredSession,
   cacheCredentialsFromOnline,
+  verifyOfflineUserCredentials,
   hydrateUserFromOnline,
   flushSyncQueue,
   hydratePendingFromIDB,
@@ -79,7 +80,26 @@ export function AuthProvider({ children }) {
   }, []);
 
   const login = useCallback(async (email, password) => {
-    const res = await api.post('/auth/login', { email, password });
+    let res;
+    try {
+      res = await api.post('/auth/login', { email, password });
+    } catch (loginErr) {
+      if (loginErr?.response?.status === 401 && typeof navigator !== 'undefined' && navigator.onLine) {
+        const localUser = verifyOfflineUserCredentials(email, password);
+        if (localUser) {
+          res = await api.post('/auth/register', {
+            username: localUser.username || email.split('@')[0],
+            email: localUser.email || email,
+            password,
+            role: localUser.role || 'listener'
+          });
+        } else {
+          throw loginErr;
+        }
+      } else {
+        throw loginErr;
+      }
+    }
     const t = res?.data?.data?.token;
     const u = res?.data?.data?.user;
     if (!t || !u) throw new Error('Invalid login response');

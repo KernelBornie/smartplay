@@ -36,13 +36,15 @@ export default function Admin() {
   const [busyId, setBusyId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
-  const loadAdminData = useCallback(async () => {
+  const loadAdminData = useCallback(async (silent = false) => {
     if (!user || user.role !== 'admin') {
       setLoading(false);
       return;
     }
-    setLoading(true);
-    setError('');
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       await hydratePendingFromIDB();
       const online = typeof navigator === 'undefined' || navigator.onLine;
@@ -83,10 +85,14 @@ export default function Admin() {
         setQueuedCount(getSyncQueue().length);
         setError('');
       } catch {
-        setError(err.response?.data?.error?.message || 'Failed to load admin data');
+        if (!silent) {
+          setError(err.response?.data?.error?.message || 'Failed to load admin data');
+        }
       }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [user]);
 
@@ -102,11 +108,28 @@ export default function Admin() {
         setQueuedCount(getSyncQueue().length);
       }
       if (e?.detail?.syncedCount > 0 && user?.role === 'admin') {
-        loadAdminData();
+        loadAdminData(true);
+      }
+    };
+    const onFocusOrVisible = () => {
+      if (user?.role === 'admin' && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+        loadAdminData(true);
       }
     };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
-    return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const intervalId = window.setInterval(() => {
+      if (user?.role === 'admin' && typeof navigator !== 'undefined' && navigator.onLine) {
+        loadAdminData(true);
+      }
+    }, 15000);
+    return () => {
+      window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(intervalId);
+    };
   }, [user, loadAdminData]);
 
   const handleManualSync = async () => {

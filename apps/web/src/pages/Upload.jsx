@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { saveAudioBlobOffline } from '../services/offlineStore';
@@ -157,12 +157,25 @@ export default function Upload() {
     }
   };
 
+  const isOfflineSessionOnline =
+    (typeof navigator === 'undefined' || navigator.onLine) &&
+    Boolean(getStoredToken()?.startsWith('offline.'));
+
   return (
     <div style={{ maxWidth: '500px', margin: '40px auto', color: '#fff' }}>
       <h2>Upload Your Music</h2>
       <p style={{ color: '#888' }}>
         Upload songs (works online or 100% offline) and earn ${Number(settings?.streamRate ?? 0.004)} per stream and ${Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download.
       </p>
+      {isOfflineSessionOnline && (
+        <div style={{ background: '#f39c1222', border: '1px solid #f39c1244', color: '#f39c12', padding: '12px', borderRadius: '8px', marginBottom: '16px', marginTop: '12px', fontSize: '13px' }}>
+          You are using an offline session.{' '}
+          <Link to="/login" style={{ color: '#1db954', fontWeight: 'bold', textDecoration: 'underline' }}>
+            Sign in online
+          </Link>{' '}
+          to submit tracks straight to Admin for approval (otherwise tracks queue locally until you sign in online).
+        </div>
+      )}
       {uploadsBlocked && (
         <div style={{ background: '#f39c1222', color: '#f39c12', padding: '12px', borderRadius: '8px', marginBottom: '16px', marginTop: '12px' }}>
           Uploads are currently paused by an administrator.

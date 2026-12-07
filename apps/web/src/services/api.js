@@ -19,20 +19,13 @@ api.interceptors.request.use((config) => {
 
   const url = config.url || '';
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-  const isOfflineToken = Boolean(token && token.startsWith('offline.'));
-  const isOnlineCapableAuthOrPublic =
-    url.includes('/auth/login') ||
-    url.includes('/auth/register') ||
-    url.includes('/auth/forgot-password') ||
-    url.includes('/auth/reset-password') ||
-    url.includes('/admin/public-settings');
   const isLocalSongAction =
     ((url.includes('/admin/approve-song') || url.includes('/admin/reject-song')) &&
       String(config.data?.songId || '').startsWith('off_')) ||
     (url.startsWith('/admin/songs/off_') &&
       (config.method?.toLowerCase() === 'delete' || config.method?.toLowerCase() === 'put'));
 
-  if (isOffline || isLocalSongAction || (isOfflineToken && !isOnlineCapableAuthOrPublic)) {
+  if (isOffline || isLocalSongAction) {
     config.adapter = () => handleOfflineRequest(config);
   }
   return config;
