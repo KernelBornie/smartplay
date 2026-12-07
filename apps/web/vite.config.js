@@ -61,9 +61,11 @@ export default defineConfig({
         navigateFallbackDenylist: [
           /^\/api\//,
           /^\/auth\//,
-          /^\/admin\/(dashboard|songs|users|stats|activity-logs|settings|public-settings|approve-song|approve-songs|approve-all-pending|reject-song|reject-songs|promote-me)/,
+          /^\/admin\/(dashboard|songs|users|stats|activity-logs|settings|public-settings|approve-song|approve-songs|approve-all-pending|reject-song|reject-songs|delete-songs|promote-me)/,
           /^\/uploads\//,
-          /^\/assets\/aistudio\//
+          /^\/stream\//,
+          /^\/assets\/aistudio\//,
+          /^\/public\//
         ],
         runtimeCaching: [
           {
@@ -82,7 +84,28 @@ export default defineConfig({
             }
           },
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/music/songs/stream/') || url.pathname.startsWith('/assets/aistudio/'),
+            urlPattern: ({ url }) =>
+              url.pathname === '/api/subscriptions/config' ||
+              url.pathname === '/auth/plans' ||
+              url.pathname === '/admin/public-settings',
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'smartplay-api-config',
+              networkTimeoutSeconds: 3,
+              expiration: {
+                maxEntries: 20,
+                maxAgeSeconds: 60 * 60 * 24 * 30
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          },
+          {
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/api/music/songs/stream/') ||
+              url.pathname.startsWith('/assets/aistudio/') ||
+              url.pathname.startsWith('/public/assets/aistudio/'),
             handler: 'CacheFirst',
             options: {
               cacheName: 'smartplay-audio-cache',

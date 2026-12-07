@@ -347,6 +347,7 @@ router.put('/users/:id', adminAuth, async (req, res, next) => {
       }
       const prevRole = user.role;
       Object.assign(user, updates);
+      mockStore.saveStore();
       await logAdminActivity({
         action: updates.role && updates.role !== prevRole ? 'user_role_updated' : 'user_updated',
         category: 'users',
@@ -393,6 +394,7 @@ router.post('/users/:id/freeze', adminAuth, async (req, res, next) => {
       if (!user) throw AppError.notFound('User not found');
       if (user.isOwner) throw AppError.forbidden('Platform owner account cannot be frozen');
       user.frozen = !user.frozen;
+      mockStore.saveStore();
       await logAdminActivity({
         action: user.frozen ? 'user_frozen' : 'user_unfrozen',
         category: 'users',
@@ -437,6 +439,7 @@ router.delete('/users/:id', adminAuth, async (req, res, next) => {
       if (mockStore.users[idx].isOwner) throw AppError.forbidden('Platform owner account cannot be deleted');
       const removed = mockStore.users[idx];
       mockStore.users.splice(idx, 1);
+      mockStore.saveStore();
       await logAdminActivity({
         action: 'user_deleted',
         category: 'users',
@@ -531,6 +534,7 @@ router.post('/approve-song', adminAuth, async (req, res, next) => {
       const song = mockStore.songs.find(s => s._id === songId);
       if (!song) throw AppError.notFound('Song not found');
       song.status = 'approved';
+      mockStore.saveStore();
       await logAdminActivity({
         action: 'song_approved',
         category: 'songs',
@@ -564,6 +568,7 @@ router.post('/approve-all-pending', adminAuth, async (req, res, next) => {
       const pending = mockStore.songs.filter(s => s.status === 'pending');
       pending.forEach(s => { s.status = 'approved'; });
       if (pending.length > 0) {
+        mockStore.saveStore();
         await logAdminActivity({
           action: 'songs_bulk_approved',
           category: 'songs',
@@ -734,6 +739,7 @@ router.post('/reject-song', adminAuth, async (req, res, next) => {
       const song = mockStore.songs.find(s => s._id === songId);
       if (!song) throw AppError.notFound('Song not found');
       song.status = 'rejected';
+      mockStore.saveStore();
       await logAdminActivity({
         action: 'song_rejected',
         category: 'songs',
@@ -775,6 +781,7 @@ router.put('/songs/:id', adminAuth, async (req, res, next) => {
       const song = mockStore.songs.find(s => s._id === req.params.id);
       if (!song) throw AppError.notFound('Song not found');
       Object.assign(song, updates);
+      mockStore.saveStore();
       await logAdminActivity({
         action: 'song_updated',
         category: 'songs',
@@ -808,6 +815,7 @@ router.delete('/songs/:id', adminAuth, async (req, res, next) => {
       if (idx === -1) throw AppError.notFound('Song not found');
       const removed = mockStore.songs[idx];
       mockStore.songs.splice(idx, 1);
+      mockStore.saveStore();
       await logAdminActivity({
         action: 'song_deleted',
         category: 'songs',

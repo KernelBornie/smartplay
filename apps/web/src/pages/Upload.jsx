@@ -15,7 +15,7 @@ import {
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
 export default function Upload() {
-  const { user } = useAuth();
+  const { user, isOfflineSession } = useAuth();
   const [title, setTitle] = useState('');
   const [genre, setGenre] = useState('');
   const [album, setAlbum] = useState('');
@@ -25,6 +25,7 @@ export default function Upload() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [needsOnlineSignIn, setNeedsOnlineSignIn] = useState(false);
   const [settings, setSettings] = useState(() => getAppSettingsOffline());
   const submittingRef = useRef(false);
   const navigate = useNavigate();
@@ -61,8 +62,9 @@ export default function Upload() {
     setUploadProgress(0);
     setError('');
     setSuccess('');
+    setNeedsOnlineSignIn(false);
 
-    const saveLocallyOffline = async (customMessage = '') => {
+    const saveLocallyOffline = async (customMessage = '', requireOnlineLogin = false) => {
       setUploadProgress(40);
       const coverDataUrl = coverFile ? await fileToDataUrl(coverFile) : '';
       const song = await uploadSongOffline({
@@ -73,13 +75,18 @@ export default function Upload() {
         coverDataUrl
       });
       setUploadProgress(100);
+      if (requireOnlineLogin) {
+        setNeedsOnlineSignIn(true);
+      }
       setSuccess(
         customMessage ||
           (song.status === 'approved'
-            ? 'Song saved offline & published to your library! Will sync automatically when online.'
-            : 'Song saved offline & queued for admin approval! Will sync automatically when online.')
+            ? 'Song saved offline on this device! Will sync automatically when online.'
+            : 'Song saved offline on this device (not sent to Admin yet). Will sync automatically when online.')
       );
-      setTimeout(() => navigate('/library'), 1600);
+      if (!requireOnlineLogin) {
+        setTimeout(() => navigate('/dashboard'), 1600);
+      }
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -102,7 +109,8 @@ export default function Upload() {
 
       if (!getStoredToken() || getStoredToken()?.startsWith('offline.')) {
         await saveLocallyOffline(
-          'Saved to this device! Please sign in online once so your track uploads directly to Admin for approval.'
+          'Saved on this device only (NOT sent to Admin yet). Sign in online to submit this track to Admin for approval.',
+          true
         );
         return;
       }
@@ -136,16 +144,21 @@ export default function Upload() {
         saveAudioBlobOffline(uploadedSong, file).catch(() => {});
       }
 
-      setSuccess(
-        uploadedSong?.offlineCreated
-          ? (uploadedSong.status === 'approved'
-              ? 'Song saved offline & published to your library! Will sync automatically when online.'
-              : 'Song saved offline & queued for admin approval! Will sync automatically when online.')
-          : (uploadedSong?.status === 'approved'
-              ? 'Song uploaded and published!'
-              : 'Song uploaded! Pending admin approval.')
-      );
-      setTimeout(() => navigate('/library'), 1800);
+      if (uploadedSong?.offlineCreated) {
+        setNeedsOnlineSignIn(true);
+        setSuccess(
+          uploadedSong.status === 'approved'
+            ? 'Song saved offline & published locally. Will sync when connected.'
+            : 'Song saved on this device (not sent to Admin yet). Will sync when connected.'
+        );
+      } else {
+        setSuccess(
+          uploadedSong?.status === 'approved'
+            ? 'Song uploaded and published!'
+            : 'Song uploaded to server! Now pending Admin approval.'
+        );
+        setTimeout(() => navigate(uploadedSong?.status === 'approved' ? '/library' : '/dashboard'), 1500);
+      }
     } catch (err) {
       const status = err?.response?.status;
       if (!err.response || status >= 500) {
@@ -180,7 +193,7 @@ export default function Upload() {
 
   const isOfflineSessionOnline =
     (typeof navigator === 'undefined' || navigator.onLine) &&
-    Boolean(getStoredToken()?.startsWith('offline.'));
+    (isOfflineSession || Boolean(getStoredToken()?.startsWith('offline.')));
 
   return (
     <div style={{ maxWidth: '500px', margin: '40px auto', color: '#fff' }}>
@@ -194,7 +207,7 @@ export default function Upload() {
           <Link to="/login" style={{ color: '#1db954', fontWeight: 'bold', textDecoration: 'underline' }}>
             Sign in online
           </Link>{' '}
-          to submit tracks straight to Admin for approval (otherwise tracks queue locally until you sign in online).
+          to submit tracks straight to Admin for approval (otherwise tracks stay on this device until you sign in online).
         </div>
       )}
       {uploadsBlocked && (
@@ -203,7 +216,21 @@ export default function Upload() {
         </div>
       )}
       {error && <div style={{ background: '#e74c3c22', color: '#e74c3c', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>{error}</div>}
-      {success && <div style={{ background: '#1db95422', color: '#1db954', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>{success}</div>}
+      {success && (
+        <div style={{ background: needsOnlineSignIn ? '#f39c1222' : '#1db95422', border: needsOnlineSignIn ? '1px solid #f39c1255' : 'none', color: needsOnlineSignIn ? '#f39c12' : '#1db954', padding: '12px', borderRadius: '8px', marginBottom: '16px' }}>
+          <div>{success}</div>
+          {needsOnlineSignIn && (
+            <div style={{ marginTop: '8px', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+              <Link to="/login" style={{ color: '#1db954', fontWeight: 'bold', textDecoration: 'underline' }}>
+                Sign in online now to sync →
+              </Link>
+              <Link to="/dashboard" style={{ color: '#fff', textDecoration: 'underline' }}>
+                View Dashboard
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
         <input type="text" placeholder="Song Title *" value={title} onChange={e => setTitle(e.target.value)} required style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }} />
         <select value={genre} onChange={e => setGenre(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}>

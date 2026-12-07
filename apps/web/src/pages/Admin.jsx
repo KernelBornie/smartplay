@@ -9,7 +9,9 @@ import {
   mergeOfflineSongsIntoList,
   hydratePendingFromIDB,
   flushSyncQueue,
+  flushSyncQueueDetailed,
   getStoredToken,
+  isOfflineSessionToken,
   getSyncQueue
 } from '../services/offlineEngine';
 import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview, SubscriptionsRevenuePanel } from '../components/AdminPanels';
@@ -17,7 +19,7 @@ import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadat
 const GENRES = ['rock', 'pop', 'hip-hop', 'jazz', 'electronic', 'r&b', 'country', 'chill', 'coding', 'workout', 'worship', 'party', 'other'];
 
 export default function Admin() {
-  const { user } = useAuth();
+  const { user, isOfflineSession } = useAuth();
   const { playTrack } = usePlayer();
   const [dashboard, setDashboard] = useState(null);
   const [songs, setSongs] = useState([]);
@@ -38,6 +40,7 @@ export default function Admin() {
   const [editingSong, setEditingSong] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [usingOfflineFallback, setUsingOfflineFallback] = useState(() => isOfflineSessionToken());
 
   const loadAdminData = useCallback(async (silent = false) => {
     if (!user || user.role !== 'admin') {
@@ -65,6 +68,13 @@ export default function Admin() {
         api.get('/api/subscriptions/admin/summary').catch(() => ({ data: { data: null } }))
       ]);
       const dash = dashRes.data?.data || null;
+      const fellBack = Boolean(
+        dashRes?.data?._offlineFallback ||
+        songsRes?.data?._offlineFallback ||
+        dashRes?.headers?.['x-smartplay-offline-fallback'] ||
+        isOfflineSessionToken()
+      );
+      setUsingOfflineFallback(fellBack);
       setDashboard(dash);
       setSongs(mergeOfflineSongsIntoList(songsRes.data?.data || []));
       setUsers(usersRes.data?.data || []);
@@ -73,13 +83,15 @@ export default function Admin() {
       setSubscriptionSummary(subSummaryRes.data?.data || dash?.subscriptionSummary || null);
     } catch (err) {
       // Defensive local offline fallback so Admin Console always loads even if network/token/server fails
+      setUsingOfflineFallback(true);
       try {
-        const [dashRes, songsRes, usersRes, logsRes, settingsRes] = await Promise.all([
+        const [dashRes, songsRes, usersRes, logsRes, settingsRes, subRes] = await Promise.all([
           handleOfflineRequest({ method: 'get', url: '/admin/dashboard' }),
           handleOfflineRequest({ method: 'get', url: '/admin/songs' }),
           handleOfflineRequest({ method: 'get', url: '/admin/users' }),
           handleOfflineRequest({ method: 'get', url: '/admin/activity-logs' }),
-          handleOfflineRequest({ method: 'get', url: '/admin/settings' })
+          handleOfflineRequest({ method: 'get', url: '/admin/settings' }),
+          handleOfflineRequest({ method: 'get', url: '/api/subscriptions/admin/summary' })
         ]);
         const dash = dashRes.data?.data || null;
         setDashboard(dash);
@@ -87,7 +99,7 @@ export default function Admin() {
         setUsers(usersRes.data?.data || []);
         setActivityLogs(logsRes.data?.data || dash?.activityLogs || []);
         setAppSettings(settingsRes.data?.data || dash?.settings || null);
-        setSubscriptionSummary(dash?.subscriptionSummary || null);
+        setSubscriptionSummary(subRes.data?.data || dash?.subscriptionSummary || null);
         setQueuedCount(getSyncQueue().length);
         setError('');
       } catch {
@@ -151,9 +163,24 @@ export default function Admin() {
     setError('');
     setNotice('');
     try {
-      const count = await flushSyncQueue(api);
-      setQueuedCount(getSyncQueue().length);
-      setNotice(count > 0 ? `Synced ${count} queued offline action${count === 1 ? '' : 's'}!` : 'Offline queue checked.');
+      const result = await flushSyncQueueDetailed(api);
+      const remaining = result?.remainingCount ?? getSyncQueue().length;
+      setQueuedCount(remaining);
+      if (result?.syncedCount > 0 && remaining === 0) {
+        setNotice(`Synced ${result.syncedCount} queued offline action${result.syncedCount === 1 ? '' : 's'}!`);
+      } else if (result?.syncedCount > 0) {
+        setNotice(
+          `Synced ${result.syncedCount} item(s). ${remaining} remaining${result.needsAuth ? ' — sign in online to finish syncing.' : '.'}`
+        );
+      } else if (result?.needsAuth || isOfflineSessionToken()) {
+        setError(
+          `Cannot sync ${remaining} queued item(s) while in an offline session. Please sign in online to sync and receive live submissions.`
+        );
+      } else if (result?.errorCount > 0) {
+        setError(`Sync failed: ${result.lastError || 'Check connection and retry.'}`);
+      } else {
+        setNotice(remaining > 0 ? `${remaining} item(s) waiting in queue.` : 'Offline queue is clear.');
+      }
       await loadAdminData();
     } catch {
       setError('Could not sync queued actions right now.');
@@ -468,6 +495,45 @@ export default function Admin() {
         </div>
       </div>
 
+      {(isOfflineSession || usingOfflineFallback) && (
+        <div style={{
+          background: '#f39c1222',
+          border: '1px solid #f39c1266',
+          color: '#f7c568',
+          padding: '12px 16px',
+          borderRadius: '10px',
+          marginBottom: '18px',
+          fontSize: '13px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px'
+        }}>
+          <span>
+            {typeof navigator === 'undefined' || navigator.onLine
+              ? '🔒 Offline Session Active — Viewing local cached data, not live server submissions. Sign in online to sync and manage artist uploads.'
+              : '📡 Offline Mode — Viewing cached local data. Queued actions will sync automatically when online.'}
+          </span>
+          {(typeof navigator === 'undefined' || navigator.onLine) && (
+            <Link
+              to="/login"
+              style={{
+                padding: '6px 14px',
+                background: '#1db954',
+                color: '#000',
+                borderRadius: '16px',
+                fontWeight: 'bold',
+                textDecoration: 'none',
+                fontSize: '12px'
+              }}
+            >
+              Sign In Online →
+            </Link>
+          )}
+        </div>
+      )}
+
       {error && (
         <div style={{ background: '#e74c3c22', border: '1px solid #e74c3c44', color: '#e74c3c', padding: '12px 16px', borderRadius: '10px', marginBottom: '18px' }}>
           {error}
@@ -497,6 +563,67 @@ export default function Admin() {
           </div>
         ))}
       </div>
+
+      {pendingSongs.length > 0 && (
+        <div style={{
+          background: '#f39c121f',
+          border: '1px solid #f39c1266',
+          borderRadius: '12px',
+          padding: '14px 16px',
+          marginBottom: '18px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '12px'
+        }}>
+          <div>
+            <div style={{ fontWeight: 'bold', fontSize: '15px', color: '#f7c568' }}>
+              ⏳ {pendingSongs.length} {pendingSongs.length === 1 ? 'song is' : 'songs are'} awaiting admin approval
+            </div>
+            <div style={{ fontSize: '12px', color: '#ddd', marginTop: '2px' }}>
+              Review newly uploaded tracks before they publish to the public Library.
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {activeTab !== 'pending' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('pending')}
+                style={{
+                  padding: '8px 14px',
+                  background: '#f39c12',
+                  color: '#000',
+                  border: 'none',
+                  borderRadius: '18px',
+                  fontWeight: 'bold',
+                  fontSize: '12px',
+                  cursor: 'pointer'
+                }}
+              >
+                View Pending ({pendingSongs.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleApproveAllPending}
+              disabled={busyId === 'ALL'}
+              style={{
+                padding: '8px 14px',
+                background: '#1db954',
+                color: '#000',
+                border: 'none',
+                borderRadius: '18px',
+                fontWeight: 'bold',
+                fontSize: '12px',
+                cursor: 'pointer'
+              }}
+            >
+              {busyId === 'ALL' ? 'Approving...' : `✓ Approve All (${pendingSongs.length})`}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Filter Tabs */}
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>

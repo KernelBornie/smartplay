@@ -49,6 +49,9 @@ api.interceptors.response.use(
       error?.config &&
       (!error?.response || status >= 500 || (status === 401 && !isAuthAttempt && token?.startsWith('offline.')))
     ) {
+      if (status === 401 && token?.startsWith('offline.') && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('smartplay:offline-session-detected'));
+      }
       try {
         return await handleOfflineRequest(error.config);
       } catch (offlineErr) {

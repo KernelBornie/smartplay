@@ -234,10 +234,10 @@ router.get('/download/:id', async (req, res, next) => {
     let song;
     if (!isDBConnected()) {
       song = mockStore.findSongById(req.params.id);
-      if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
+      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
     } else {
       song = await Song.findById(req.params.id);
-      if (!song || song.status !== 'approved') throw AppError.notFound('Song not found');
+      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
     }
 
     const filePath = song.fileUrl
@@ -485,14 +485,22 @@ router.post('/upload', (req, res, next) => {
       });
     }
 
-    const dbUser = await User.findById(req.user.id).select('username');
+    const requestedArtistEmail = (req.body.artistEmail && String(req.body.artistEmail).trim().toLowerCase()) || '';
+    let dbUser = null;
+    if (requestedArtistEmail && req.user.role === 'admin') {
+      dbUser = await User.findOne({ email: requestedArtistEmail }).select('username email');
+    }
+    if (!dbUser) {
+      dbUser = await User.findById(req.user.id).select('username email');
+    }
+    const artistId = dbUser ? dbUser._id : req.user.id;
     const artistName =
       (req.body.artistName && String(req.body.artistName).trim()) ||
       (dbUser ? dbUser.username : 'Unknown Artist');
     const normTitle = String(title).trim();
 
     const existingPending = await Song.findOne({
-      artist: req.user.id,
+      artist: artistId,
       status: 'pending',
       title: new RegExp(`^${normTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
     });
@@ -509,7 +517,7 @@ router.post('/upload', (req, res, next) => {
 
     const song = await Song.create({
       title: normTitle,
-      artist: req.user.id,
+      artist: artistId,
       artistName,
       genre: genre || 'other',
       album: album || '',

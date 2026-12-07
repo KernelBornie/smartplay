@@ -20,6 +20,8 @@ const ALL_SONGS_KEY = 'smartplay_offline_all_songs_v1';
 const STREAM_LOGS_KEY = 'smartplay_offline_stream_logs_v1';
 const ACTIVITY_LOGS_KEY = 'smartplay_offline_activity_logs_v1';
 const APP_SETTINGS_KEY = 'smartplay_offline_settings_v1';
+const SUB_CONFIG_KEY = 'smartplay_offline_sub_config_v1';
+const SUB_TRANSACTIONS_KEY = 'smartplay_offline_sub_transactions_v1';
 const SYNC_QUEUE_KEY = 'smartplay_sync_queue_v1';
 const LAST_SYNC_KEY = 'smartplay_last_sync_v1';
 
@@ -359,6 +361,10 @@ export function getStoredToken() {
   return localStorage.getItem('token') || sessionStorage.getItem('token') || null;
 }
 
+export function isOfflineSessionToken(tok = getStoredToken()) {
+  return Boolean(tok && String(tok).startsWith('offline.'));
+}
+
 export function getStoredUser() {
   try {
     const raw = localStorage.getItem('user') || sessionStorage.getItem('user');
@@ -458,6 +464,28 @@ function normalizeTrackKey(song) {
   return `${title}::${artist}`;
 }
 
+function isSupersededOfflineTrack(offSong, serverSongs = []) {
+  if (!offSong || !String(offSong._id).startsWith('off_')) return false;
+  const offKey = normalizeTrackKey(offSong);
+  const offEmail = String(offSong.artistEmail || '').trim().toLowerCase();
+  const offTime = new Date(offSong.createdAt || 0).getTime();
+
+  return serverSongs.some((srv) => {
+    if (!srv || String(srv._id).startsWith('off_')) return false;
+    if (String(srv._id) === String(offSong._id)) return true;
+    if (normalizeTrackKey(srv) !== offKey) return false;
+    const srvEmail = String(srv.artistEmail || srv.artist?.email || '').trim().toLowerCase();
+    if (offEmail && srvEmail && offEmail !== srvEmail) return false;
+    if (srv.status === 'pending' && offSong.status === 'pending') return true;
+    const srvTime = new Date(srv.createdAt || 0).getTime();
+    return srvTime > 0 && offTime > 0 && srvTime >= offTime - 60000;
+  });
+}
+
+function sortSongsNewestFirst(songs = []) {
+  return songs.slice().sort((a, b) => new Date(b?.createdAt || 0) - new Date(a?.createdAt || 0));
+}
+
 export function dedupeSongsList(songs = []) {
   const list = Array.isArray(songs) ? songs : [];
   const byId = new Map();
@@ -469,13 +497,7 @@ export function dedupeSongsList(songs = []) {
   });
 
   const uniqueById = Array.from(byId.values());
-  const serverKeys = new Set();
-  uniqueById.forEach((s) => {
-    if (!String(s._id).startsWith('off_')) {
-      serverKeys.add(normalizeTrackKey(s));
-    }
-  });
-
+  const serverSongs = uniqueById.filter((s) => !String(s._id).startsWith('off_'));
   const seenOfflineKeys = new Set();
   const seenServerPendingKeys = new Set();
   const result = [];
@@ -483,15 +505,16 @@ export function dedupeSongsList(songs = []) {
     const key = normalizeTrackKey(s);
     const isOffline = String(s._id).startsWith('off_');
     if (isOffline) {
-      if (serverKeys.has(key) || seenOfflineKeys.has(key)) {
+      if (isSupersededOfflineTrack(s, serverSongs) || seenOfflineKeys.has(key)) {
         continue;
       }
       seenOfflineKeys.add(key);
     } else if (s.status === 'pending') {
-      if (seenServerPendingKeys.has(key)) {
+      const pendingKey = `${key}::${String(s.artistEmail || s.artist?.email || s.artist?._id || s.artist || '').toLowerCase()}`;
+      if (seenServerPendingKeys.has(pendingKey)) {
         continue;
       }
-      seenServerPendingKeys.add(key);
+      seenServerPendingKeys.add(pendingKey);
     }
     result.push(s);
   }
@@ -572,14 +595,13 @@ export function mergeOfflineSongsIntoList(serverSongs = []) {
   const list = Array.isArray(serverSongs) ? serverSongs : [];
   const localAll = getAllOfflineSongs();
   const serverIds = new Set(list.map((srv) => String(srv._id)));
-  const serverKeys = new Set(list.map((srv) => normalizeTrackKey(srv)));
   const unsynced = localAll.filter(
     (s) =>
       String(s._id).startsWith('off_') &&
       !serverIds.has(String(s._id)) &&
-      !serverKeys.has(normalizeTrackKey(s))
+      !isSupersededOfflineTrack(s, list)
   );
-  return dedupeSongsList([...unsynced, ...list]);
+  return sortSongsNewestFirst(dedupeSongsList([...unsynced, ...list]));
 }
 
 export async function hydratePendingFromIDB() {
@@ -684,41 +706,76 @@ export function hydrateUserFromOnline(userObj) {
   writeJSON(USERS_KEY, users);
 }
 
+function mergeUsersPreservingOfflinePending(serverUsers = []) {
+  const normalized = serverUsers.map((u) => ({
+    ...u,
+    plan: typeof u.plan === 'object' ? u.plan?._id : (u.plan || FREE_PLAN_ID)
+  }));
+  if (!normalized.some((u) => (u.email || '').toLowerCase() === OWNER_EMAIL)) {
+    normalized.unshift({ ...DEFAULT_USERS[0] });
+  }
+  const serverEmails = new Set(normalized.map((u) => (u.email || '').toLowerCase()).filter(Boolean));
+  const localUsers = readJSON(USERS_KEY, []);
+  const pendingOfflineUsers = localUsers.filter(
+    (u) => String(u?._id || '').startsWith('usr_') && u.email && !serverEmails.has(u.email.toLowerCase())
+  );
+  return [...normalized, ...pendingOfflineUsers];
+}
+
 export function hydrateFromOnlineResponse(url, method, data) {
   if (!url || !data) return;
   const cleanUrl = url.split('?')[0];
+  const hasStatusFilter = url.includes('status=');
   const payload = data?.data;
 
   try {
     if (cleanUrl === '/api/music/songs/charts' || cleanUrl === '/api/music/songs') {
       if (Array.isArray(payload) && payload.length > 0) {
         const existing = getAllOfflineSongs();
-        const serverKeys = new Set(payload.map((p) => normalizeTrackKey(p)));
-        const nonApproved = existing.filter((s) => s.status && s.status !== 'approved' && !serverKeys.has(normalizeTrackKey(s)));
+        const nonApproved = existing.filter(
+          (s) => s.status && s.status !== 'approved' && !isSupersededOfflineTrack(s, payload)
+        );
         const offlinePending = existing.filter(
-          (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !serverKeys.has(normalizeTrackKey(s))
+          (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !isSupersededOfflineTrack(s, payload)
         );
         const merged = [...payload.map((s) => ({ ...s, status: s.status || 'approved' })), ...nonApproved, ...offlinePending];
         saveAllOfflineSongs(merged);
       }
-    } else if (cleanUrl === '/admin/songs' && Array.isArray(payload)) {
+    } else if (cleanUrl === '/admin/songs' && Array.isArray(payload) && !hasStatusFilter) {
       const existing = getAllOfflineSongs();
-      const serverKeys = new Set(payload.map((p) => normalizeTrackKey(p)));
       const offlinePending = existing.filter(
-        (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !serverKeys.has(normalizeTrackKey(s))
+        (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !isSupersededOfflineTrack(s, payload)
       );
       saveAllOfflineSongs([...payload, ...offlinePending]);
     } else if (cleanUrl === '/admin/users' && Array.isArray(payload)) {
-      const normalized = payload.map((u) => ({
-        ...u,
-        plan: typeof u.plan === 'object' ? u.plan?._id : (u.plan || FREE_PLAN_ID)
-      }));
-      if (!normalized.some((u) => (u.email || '').toLowerCase() === OWNER_EMAIL)) {
-        normalized.unshift({ ...DEFAULT_USERS[0] });
-      }
-      writeJSON(USERS_KEY, normalized);
+      writeJSON(USERS_KEY, mergeUsersPreservingOfflinePending(payload));
     } else if (cleanUrl === '/auth/plans' && Array.isArray(payload) && payload.length > 0) {
       writeJSON(PLANS_KEY, payload);
+    } else if (cleanUrl === '/api/subscriptions/config' && payload && typeof payload === 'object') {
+      if (Array.isArray(payload.plans) && payload.plans.length > 0) {
+        writeJSON(PLANS_KEY, payload.plans);
+      }
+      writeJSON(SUB_CONFIG_KEY, {
+        stripeConfigured: Boolean(payload.stripeConfigured),
+        webhookConfigured: Boolean(payload.webhookConfigured),
+        currency: payload.currency || 'zmw'
+      });
+    } else if (cleanUrl === '/api/subscriptions/history' && Array.isArray(payload)) {
+      const existingTx = readJSON(SUB_TRANSACTIONS_KEY, []);
+      const map = new Map(existingTx.map((t) => [String(t._id || t.stripeSessionId || Math.random()), t]));
+      payload.forEach((t) => {
+        if (t?._id) map.set(String(t._id), t);
+      });
+      writeJSON(SUB_TRANSACTIONS_KEY, Array.from(map.values()));
+    } else if (cleanUrl === '/api/subscriptions/admin/summary' && payload && typeof payload === 'object') {
+      writeJSON(SUB_CONFIG_KEY, {
+        stripeConfigured: Boolean(payload.stripeConfigured),
+        webhookConfigured: Boolean(payload.webhookConfigured),
+        currency: 'zmw'
+      });
+      if (Array.isArray(payload.recentTransactions)) {
+        writeJSON(SUB_TRANSACTIONS_KEY, payload.recentTransactions);
+      }
     } else if ((cleanUrl === '/auth/profile' || cleanUrl === '/auth/subscribe' || cleanUrl === '/auth/profile/picture') && payload) {
       hydrateUserFromOnline(payload);
     } else if ((cleanUrl === '/auth/login' || cleanUrl === '/auth/register') && payload?.user) {
@@ -732,24 +789,26 @@ export function hydrateFromOnlineResponse(url, method, data) {
       }
       if (Array.isArray(payload.allSongs)) {
         const existing = getAllOfflineSongs();
-        const serverKeys = new Set(payload.allSongs.map((p) => normalizeTrackKey(p)));
         const offlinePending = existing.filter(
-          (s) => String(s._id).startsWith('off_') && !payload.allSongs.some((p) => p._id === s._id) && !serverKeys.has(normalizeTrackKey(s))
+          (s) => String(s._id).startsWith('off_') && !payload.allSongs.some((p) => p._id === s._id) && !isSupersededOfflineTrack(s, payload.allSongs)
         );
         saveAllOfflineSongs([...payload.allSongs, ...offlinePending]);
       }
       if (Array.isArray(payload.allUsers)) {
-        const normalized = payload.allUsers.map((usr) => ({
-          ...usr,
-          plan: typeof usr.plan === 'object' ? usr.plan?._id : (usr.plan || FREE_PLAN_ID)
-        }));
-        if (!normalized.some((usr) => (usr.email || '').toLowerCase() === OWNER_EMAIL)) {
-          normalized.unshift({ ...DEFAULT_USERS[0] });
-        }
-        writeJSON(USERS_KEY, normalized);
+        writeJSON(USERS_KEY, mergeUsersPreservingOfflinePending(payload.allUsers));
       }
       if (Array.isArray(payload.activityLogs)) {
         writeJSON(ACTIVITY_LOGS_KEY, payload.activityLogs);
+      }
+      if (payload.subscriptionSummary && typeof payload.subscriptionSummary === 'object') {
+        writeJSON(SUB_CONFIG_KEY, {
+          stripeConfigured: Boolean(payload.subscriptionSummary.stripeConfigured),
+          webhookConfigured: Boolean(payload.subscriptionSummary.webhookConfigured),
+          currency: 'zmw'
+        });
+        if (Array.isArray(payload.subscriptionSummary.recentTransactions)) {
+          writeJSON(SUB_TRANSACTIONS_KEY, payload.subscriptionSummary.recentTransactions);
+        }
       }
       if (payload.settings && typeof payload.settings === 'object') {
         writeJSON(APP_SETTINGS_KEY, { ...DEFAULT_APP_SETTINGS, ...payload.settings });
@@ -998,9 +1057,46 @@ function dataUrlToBlob(dataUrl) {
   }
 }
 
+function buildOfflineSubscriptionSummary() {
+  const plans = readJSON(PLANS_KEY, DEFAULT_PLANS);
+  const plansById = new Map(plans.map((p) => [String(p._id), p]));
+  const users = readJSON(USERS_KEY, DEFAULT_USERS);
+  const tx = readJSON(SUB_TRANSACTIONS_KEY, []);
+  const cfg = readJSON(SUB_CONFIG_KEY, { stripeConfigured: false, webhookConfigured: false, currency: 'zmw' });
+
+  const activePaidUsers = users.filter((u) => {
+    const planId = typeof u.plan === 'object' ? u.plan?._id : u.plan;
+    const pl = plansById.get(String(planId));
+    return pl && Number(pl.price) > 0 && u.subscriptionStatus !== 'canceled';
+  });
+  const mrr = activePaidUsers.reduce((sum, u) => {
+    const planId = typeof u.plan === 'object' ? u.plan?._id : u.plan;
+    const pl = plansById.get(String(planId));
+    if (!pl) return sum;
+    if (u.billingCycle === 'annual') {
+      return sum + Number(pl.annualPrice || pl.price * 12 * 0.8) / 12;
+    }
+    return sum + Number(pl.price || 0);
+  }, 0);
+  const totalSubscriptionRevenue = tx
+    .filter((t) => t.status === 'paid')
+    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+  return {
+    stripeConfigured: Boolean(cfg.stripeConfigured),
+    webhookConfigured: Boolean(cfg.webhookConfigured),
+    totalSubscriptionRevenue: Number(totalSubscriptionRevenue.toFixed(2)),
+    mrr: Number(mrr.toFixed(2)),
+    activeSubscribers: activePaidUsers.length,
+    pastDueCount: users.filter((u) => u.subscriptionStatus === 'past_due').length,
+    cancelingCount: users.filter((u) => u.cancelAtPeriodEnd).length,
+    recentTransactions: tx.slice(0, 50)
+  };
+}
+
 function buildOfflineDashboard(user) {
   const populatedUser = populateUserPlan(user);
-  const allSongs = dedupeSongsList(getAllOfflineSongs());
+  const allSongs = sortSongsNewestFirst(dedupeSongsList(getAllOfflineSongs()));
   const logs = readJSON(STREAM_LOGS_KEY, []);
   const users = readJSON(USERS_KEY, DEFAULT_USERS);
   const dashboardData = { user: populatedUser };
@@ -1018,12 +1114,14 @@ function buildOfflineDashboard(user) {
     dashboardData.plan = populatedUser.plan;
   } else if (populatedUser.role === 'artist') {
     const emailLower = (populatedUser.email || '').toLowerCase();
-    const mySongs = dedupeSongsList(
-      allSongs.filter(
-        (s) =>
-          s.artist === populatedUser._id ||
-          s.artistName === populatedUser.username ||
-          (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower)
+    const mySongs = sortSongsNewestFirst(
+      dedupeSongsList(
+        allSongs.filter(
+          (s) =>
+            s.artist === populatedUser._id ||
+            s.artistName === populatedUser.username ||
+            (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower)
+        )
       )
     );
     dashboardData.mySongs = mySongs;
@@ -1035,7 +1133,8 @@ function buildOfflineDashboard(user) {
     const pendingSongs = allSongs.filter((s) => s.status === 'pending').length;
     const totalStreams = allSongs.reduce((acc, s) => acc + (s.plays || 0), 0);
     const totalDownloads = allSongs.reduce((acc, s) => acc + (s.downloads || 0), 0);
-    const totalRevenue = allSongs.reduce((acc, s) => acc + (s.revenue || 0), 0);
+    const subSummary = buildOfflineSubscriptionSummary();
+    const totalRevenue = allSongs.reduce((acc, s) => acc + (s.revenue || 0), 0) + subSummary.totalSubscriptionRevenue;
 
     const artistMap = new Map();
     allSongs.forEach((s) => {
@@ -1062,8 +1161,12 @@ function buildOfflineDashboard(user) {
       pendingSongs,
       totalStreams,
       totalDownloads,
-      totalRevenue
+      totalRevenue,
+      subscriptionRevenue: subSummary.totalSubscriptionRevenue,
+      mrr: subSummary.mrr,
+      activeSubscribers: subSummary.activeSubscribers
     };
+    dashboardData.subscriptionSummary = subSummary;
     dashboardData.topArtists = topArtists;
     dashboardData.genreStats = Array.from(genreMap.values()).sort((a, b) => b.count - a.count).slice(0, 5);
     dashboardData.recentActivity = logs.slice(-20).reverse().map((l) => ({
@@ -1109,9 +1212,9 @@ export async function handleOfflineRequest(config) {
   const ok = (data) => ({
     status: 200,
     statusText: 'OK (Offline)',
-    headers: {},
+    headers: { 'x-smartplay-offline-fallback': '1' },
     config,
-    data
+    data: data && typeof data === 'object' ? { ...data, _offlineFallback: true } : data
   });
 
   // ── AUTH ──
@@ -1267,7 +1370,9 @@ export async function handleOfflineRequest(config) {
       id: updatedUser._id,
       username: updatedUser.username,
       email: updatedUser.email,
-      role: updatedUser.role
+      role: updatedUser.role,
+      isOwner: !!updatedUser.isOwner,
+      profilePicture: updatedUser.profilePicture || ''
     });
 
     enqueueSyncAction({ type: 'UPDATE_PROFILE', payload: updates });
@@ -1291,6 +1396,18 @@ export async function handleOfflineRequest(config) {
     else users.push(updatedUser);
     writeJSON(USERS_KEY, users);
 
+    saveStoredSession(null, {
+      id: updatedUser._id,
+      username: updatedUser.username,
+      email: updatedUser.email,
+      role: updatedUser.role,
+      isOwner: !!updatedUser.isOwner,
+      profilePicture: updatedUser.profilePicture || ''
+    });
+
+    if (pictureDataUrl) {
+      enqueueSyncAction({ type: 'UPDATE_PROFILE_PICTURE', payload: { dataUrl: pictureDataUrl } });
+    }
     return ok({ success: true, data: populateUserPlan(updatedUser) });
   }
 
@@ -1322,6 +1439,57 @@ export async function handleOfflineRequest(config) {
     writeJSON(USERS_KEY, users);
 
     enqueueSyncAction({ type: 'SUBSCRIBE_PLAN', payload: { planId: plan._id } });
+    return ok({ success: true, data: populateUserPlan(updatedUser) });
+  }
+
+  // ── SUBSCRIPTIONS ──
+  if (path === '/api/subscriptions/config' && method === 'GET') {
+    const cfg = readJSON(SUB_CONFIG_KEY, { stripeConfigured: false, webhookConfigured: false, currency: 'zmw' });
+    return ok({
+      success: true,
+      data: {
+        stripeConfigured: Boolean(cfg.stripeConfigured),
+        webhookConfigured: Boolean(cfg.webhookConfigured),
+        currency: cfg.currency || 'zmw',
+        plans: readJSON(PLANS_KEY, DEFAULT_PLANS)
+      }
+    });
+  }
+
+  if (path === '/api/subscriptions/history' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Login required');
+    const tx = readJSON(SUB_TRANSACTIONS_KEY, []);
+    return ok({
+      success: true,
+      data: tx.filter((t) => String(t.user) === String(user._id) || (user.email && t.userEmail?.toLowerCase() === user.email.toLowerCase()))
+    });
+  }
+
+  if (path === '/api/subscriptions/admin/summary' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    return ok({ success: true, data: buildOfflineSubscriptionSummary() });
+  }
+
+  if ((path === '/api/subscriptions/checkout' || path === '/api/subscriptions/portal' || path === '/api/subscriptions/verify-session') && (method === 'POST' || method === 'GET')) {
+    throw makeHttpError(503, 'Online connection required for Stripe billing checkout. Free plan and all offline features remain available.');
+  }
+
+  if (path === '/api/subscriptions/cancel' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Unauthorized');
+    const plans = readJSON(PLANS_KEY, DEFAULT_PLANS);
+    const freePlan = plans.find((p) => p.name === 'free') || plans[0];
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === user._id);
+    const updatedUser = {
+      ...user,
+      ...(freePlan && !user.stripeSubscriptionId ? { plan: freePlan._id, planExpiresAt: null, subscriptionStatus: 'canceled' } : { cancelAtPeriodEnd: true })
+    };
+    if (idx >= 0) users[idx] = updatedUser;
+    writeJSON(USERS_KEY, users);
+    enqueueSyncAction({ type: 'SUBSCRIBE_PLAN', payload: { planId: freePlan?._id || FREE_PLAN_ID } });
     return ok({ success: true, data: populateUserPlan(updatedUser) });
   }
 
@@ -1444,7 +1612,7 @@ export async function handleOfflineRequest(config) {
     const user = getCurrentOfflineUser();
     if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
     const status = query.status;
-    const all = getAllOfflineSongs();
+    const all = sortSongsNewestFirst(dedupeSongsList(getAllOfflineSongs()));
     return ok({ success: true, data: status ? all.filter((s) => s.status === status) : all });
   }
 
@@ -1864,19 +2032,31 @@ export async function handleOfflineRequest(config) {
 }
 
 let activeFlushPromise = null;
-export async function flushSyncQueue(apiClient) {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+export async function flushSyncQueueDetailed(apiClient) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { syncedCount: 0, remainingCount: getSyncQueue().length, needsAuth: false, errorCount: 0, lastError: '' };
+  }
   if (activeFlushPromise) return activeFlushPromise;
 
   activeFlushPromise = (async () => {
     await hydratePendingFromIDB();
-    const queue = getSyncQueue();
-    if (queue.length === 0) return 0;
+    const rawQueue = getSyncQueue();
+    if (rawQueue.length === 0) {
+      return { syncedCount: 0, remainingCount: 0, needsAuth: false, errorCount: 0, lastError: '' };
+    }
+
+    // Always process REGISTER_USER actions first so an offline.* token can upgrade to a real JWT before uploading songs
+    const queue = [
+      ...rawQueue.filter((item) => item?.type === 'REGISTER_USER'),
+      ...rawQueue.filter((item) => item?.type !== 'REGISTER_USER')
+    ];
 
     const remaining = [];
     const syncedUploadKeys = new Set();
     let syncedCount = 0;
     let needsAuth = false;
+    let errorCount = 0;
+    let lastError = '';
     const syncConfig = { _isSyncFlush: true };
 
     for (const item of queue) {
@@ -1897,7 +2077,13 @@ export async function flushSyncQueue(apiClient) {
           }
           const realToken = res?.data?.data?.token;
           const realUser = res?.data?.data?.user;
-          if (realToken && realUser && (!getStoredToken() || getStoredToken().startsWith('offline.'))) {
+          const currentStoredEmail = (getStoredUser()?.email || '').toLowerCase();
+          const itemEmail = (item.payload?.email || realUser?.email || '').toLowerCase();
+          if (
+            realToken &&
+            realUser &&
+            (!getStoredToken() || getStoredToken().startsWith('offline.') || (itemEmail && currentStoredEmail === itemEmail))
+          ) {
             saveStoredSession(realToken, realUser);
           }
           syncedCount += 1;
@@ -1913,6 +2099,14 @@ export async function flushSyncQueue(apiClient) {
 
         if (item.type === 'UPDATE_PROFILE') {
           await apiClient.put('/auth/profile', item.payload, syncConfig);
+          syncedCount += 1;
+        } else if (item.type === 'UPDATE_PROFILE_PICTURE') {
+          const picBlob = dataUrlToBlob(item.payload?.dataUrl);
+          if (picBlob) {
+            const fd = new FormData();
+            fd.append('picture', picBlob, 'profile.jpg');
+            await apiClient.post('/auth/profile/picture', fd, syncConfig);
+          }
           syncedCount += 1;
         } else if (item.type === 'SUBSCRIBE_PLAN') {
           await apiClient.post('/auth/subscribe', item.payload, syncConfig);
@@ -2026,13 +2220,31 @@ export async function flushSyncQueue(apiClient) {
         }
       } catch (err) {
         const status = err?.response?.status;
+        const msg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Sync error';
         if (status === 401) {
           needsAuth = true;
           remaining.push(item);
-        } else if (!status || status >= 500) {
+        } else if (status === 403 && item.type?.startsWith('ADMIN_')) {
+          needsAuth = true;
+          remaining.push(item);
+        } else if (!status || status >= 500 || status === 408 || status === 429 || (status === 403 && item.type === 'UPLOAD_SONG')) {
+          if (status === 403) {
+            errorCount += 1;
+            lastError = msg;
+          }
           remaining.push(item);
         } else if (item.type === 'UPLOAD_SONG') {
+          errorCount += 1;
+          lastError = msg;
+          const currentAll = getAllOfflineSongs();
+          const updatedAll = currentAll.map((s) =>
+            s._id === item.songId ? { ...s, syncError: msg } : s
+          );
+          saveAllOfflineSongs(updatedAll);
           await removePendingSongMetadataIDB(item.songId).catch(() => {});
+        } else {
+          errorCount += 1;
+          lastError = msg;
         }
       }
     }
@@ -2042,15 +2254,31 @@ export async function flushSyncQueue(apiClient) {
     if (syncedCount > 0) {
       writeJSON(LAST_SYNC_KEY, new Date().toISOString());
     }
+    const detail = {
+      count: remaining.length,
+      syncedCount,
+      needsAuth,
+      errorCount,
+      lastError
+    };
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', {
-        detail: { count: remaining.length, syncedCount, needsAuth }
-      }));
+      window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail }));
     }
-    return syncedCount;
+    return {
+      syncedCount,
+      remainingCount: remaining.length,
+      needsAuth,
+      errorCount,
+      lastError
+    };
   })().finally(() => {
     activeFlushPromise = null;
   });
 
   return activeFlushPromise;
+}
+
+export async function flushSyncQueue(apiClient) {
+  const res = await flushSyncQueueDetailed(apiClient);
+  return res?.syncedCount || 0;
 }

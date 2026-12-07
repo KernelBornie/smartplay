@@ -21,6 +21,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   const hadController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || reloading) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
       if (sessionStorage.getItem('smartplay_sw_reloaded') === '1') return;
       sessionStorage.setItem('smartplay_sw_reloaded', '1');

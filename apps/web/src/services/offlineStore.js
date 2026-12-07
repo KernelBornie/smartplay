@@ -23,7 +23,8 @@ export const FALLBACK_SONGS = [
     downloads: 41,
     revenue: 23.47,
     price: 0.99,
-    baseFreq: 220
+    baseFreq: 220,
+    status: 'approved'
   },
   {
     _id: '650000000000000000000302',
@@ -36,7 +37,8 @@ export const FALLBACK_SONGS = [
     downloads: 32,
     revenue: 18.47,
     price: 0.99,
-    baseFreq: 261.63
+    baseFreq: 261.63,
+    status: 'approved'
   },
   {
     _id: '650000000000000000000303',
@@ -49,7 +51,8 @@ export const FALLBACK_SONGS = [
     downloads: 23,
     revenue: 13.42,
     price: 0.99,
-    baseFreq: 293.66
+    baseFreq: 293.66,
+    status: 'approved'
   },
   {
     _id: '650000000000000000000201',
@@ -62,7 +65,8 @@ export const FALLBACK_SONGS = [
     downloads: 12,
     revenue: 6.98,
     price: 0.99,
-    baseFreq: 220
+    baseFreq: 220,
+    status: 'approved'
   },
   {
     _id: '650000000000000000000202',
@@ -75,7 +79,8 @@ export const FALLBACK_SONGS = [
     downloads: 7,
     revenue: 4.25,
     price: 0.99,
-    baseFreq: 261.63
+    baseFreq: 261.63,
+    status: 'approved'
   },
   {
     _id: '650000000000000000000203',
@@ -88,7 +93,8 @@ export const FALLBACK_SONGS = [
     downloads: 6,
     revenue: 3.70,
     price: 0.99,
-    baseFreq: 293.66
+    baseFreq: 293.66,
+    status: 'approved'
   },
   {
     _id: '650000000000000000000204',
@@ -101,7 +107,8 @@ export const FALLBACK_SONGS = [
     downloads: 5,
     revenue: 2.99,
     price: 0.99,
-    baseFreq: 329.63
+    baseFreq: 329.63,
+    status: 'approved'
   },
   {
     _id: '650000000000000000000205',
@@ -114,7 +121,8 @@ export const FALLBACK_SONGS = [
     downloads: 3,
     revenue: 1.89,
     price: 0.99,
-    baseFreq: 392.0
+    baseFreq: 392.0,
+    status: 'approved'
   }
 ];
 
@@ -419,8 +427,17 @@ export async function fetchAndCacheSongOffline(song) {
   const existing = await getOfflineAudioRecord(song._id);
   if (existing && existing.blob) return existing;
   if (song?.isLocal) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('You are offline. Play directly for offline audio fallback or connect to cache studio audio.');
+  }
 
-  const url = `${BASE_URL}/api/music/songs/stream/${song._id}`;
+  let url = `${BASE_URL}/api/music/songs/stream/${song._id}`;
+  if (song?.status === 'pending') {
+    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+    if (token && !token.startsWith('offline.')) {
+      url += `?token=${encodeURIComponent(token)}`;
+    }
+  }
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to cache audio (${res.status})`);
   const blob = await res.blob();
@@ -557,7 +574,14 @@ export async function downloadSongFile(song) {
 
   try {
     // Fetch via download endpoint (increments download count & earnings on server) and save blob offline too
-    const res = await fetch(`${BASE_URL}/api/music/songs/download/${song._id}`);
+    let downloadUrl = `${BASE_URL}/api/music/songs/download/${song._id}`;
+    if (song?.status === 'pending') {
+      const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+      if (token && !token.startsWith('offline.')) {
+        downloadUrl += `?token=${encodeURIComponent(token)}`;
+      }
+    }
+    const res = await fetch(downloadUrl);
     if (!res.ok) throw new Error('Download failed');
     const blob = await res.blob();
     saveAudioBlobOffline(song, blob).catch(() => {});

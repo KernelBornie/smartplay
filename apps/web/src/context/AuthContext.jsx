@@ -150,10 +150,12 @@ export function AuthProvider({ children }) {
     setUser(null);
   }, []);
 
+  const isOfflineSession = Boolean(token && String(token).startsWith('offline.'));
+
   if (loading) return null;
 
   return (
-    <AuthContext.Provider value={{ user, token, login, register, logout, updateSessionUser }}>
+    <AuthContext.Provider value={{ user, token, isOfflineSession, login, register, logout, updateSessionUser }}>
       {children}
     </AuthContext.Provider>
   );

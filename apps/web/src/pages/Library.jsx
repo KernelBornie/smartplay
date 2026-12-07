@@ -153,6 +153,8 @@ export default function Library() {
         await fetchAndCacheSongOffline(song);
       }
       await refreshOfflineIds();
+    } catch (err) {
+      setDeviceNotice(err?.message || 'Could not update offline cache while offline.');
     } finally {
       setSavingId(null);
     }
@@ -160,6 +162,10 @@ export default function Library() {
 
   const handleSyncAll = async () => {
     if (songs.length === 0) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setDeviceNotice('You are offline. Connect to cache studio tracks, or play already saved and device tracks.');
+      return;
+    }
     setSyncProgress({ done: 0, total: songs.length });
     await syncAllSongsOffline(songs, (done, total) => setSyncProgress({ done, total }));
     await refreshOfflineIds();
