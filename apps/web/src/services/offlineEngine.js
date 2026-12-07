@@ -261,6 +261,30 @@ function ensureInitialized() {
     }));
     writeJSON(ALL_SONGS_KEY, seeded);
     saveCatalogCache(seeded.filter((s) => s.status === 'approved'));
+  } else {
+    const cleaned = dedupeSongsList(allSongs);
+    if (cleaned.length !== allSongs.length) {
+      writeJSON(ALL_SONGS_KEY, cleaned);
+    }
+  }
+  const existingQueue = readJSON(SYNC_QUEUE_KEY, []);
+  if (Array.isArray(existingQueue) && existingQueue.length > 0) {
+    const seenUploadKeys = new Set();
+    const dedupedQueue = existingQueue.filter((qItem) => {
+      if (qItem?.type !== 'UPLOAD_SONG') return true;
+      const t = String(qItem.payload?.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const a = String(qItem.payload?.artistName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const k = `${t}::${a}`;
+      if (!t || !seenUploadKeys.has(k)) {
+        if (t) seenUploadKeys.add(k);
+        return true;
+      }
+      return false;
+    });
+    if (dedupedQueue.length !== existingQueue.length) {
+      writeJSON(SYNC_QUEUE_KEY, dedupedQueue);
+      replaceOfflineSyncQueueIDB(dedupedQueue).catch(() => {});
+    }
   }
   const settings = readJSON(APP_SETTINGS_KEY, null);
   if (!settings || typeof settings !== 'object') {
@@ -428,14 +452,61 @@ function populateUserPlan(user) {
   return copy;
 }
 
+function normalizeTrackKey(song) {
+  const title = String(song?.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const artist = String(song?.artistName || song?.artist?.username || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return `${title}::${artist}`;
+}
+
+export function dedupeSongsList(songs = []) {
+  const list = Array.isArray(songs) ? songs : [];
+  const byId = new Map();
+  list.forEach((s) => {
+    if (!s || !s._id) return;
+    if (!byId.has(s._id)) {
+      byId.set(s._id, s);
+    }
+  });
+
+  const uniqueById = Array.from(byId.values());
+  const serverKeys = new Set();
+  uniqueById.forEach((s) => {
+    if (!String(s._id).startsWith('off_')) {
+      serverKeys.add(normalizeTrackKey(s));
+    }
+  });
+
+  const seenOfflineKeys = new Set();
+  const seenServerPendingKeys = new Set();
+  const result = [];
+  for (const s of uniqueById) {
+    const key = normalizeTrackKey(s);
+    const isOffline = String(s._id).startsWith('off_');
+    if (isOffline) {
+      if (serverKeys.has(key) || seenOfflineKeys.has(key)) {
+        continue;
+      }
+      seenOfflineKeys.add(key);
+    } else if (s.status === 'pending') {
+      if (seenServerPendingKeys.has(key)) {
+        continue;
+      }
+      seenServerPendingKeys.add(key);
+    }
+    result.push(s);
+  }
+  return result;
+}
+
 function getAllOfflineSongs() {
   ensureInitialized();
   return readJSON(ALL_SONGS_KEY, FALLBACK_SONGS);
 }
 
 function saveAllOfflineSongs(songs) {
-  writeJSON(ALL_SONGS_KEY, songs);
-  const approved = songs.filter((s) => (s.status || 'approved') === 'approved');
+  const deduped = dedupeSongsList(songs);
+  writeJSON(ALL_SONGS_KEY, deduped);
+  const approved = deduped.filter((s) => (s.status || 'approved') === 'approved');
   if (approved.length > 0) {
     saveCatalogCache(approved);
   } else {
@@ -464,6 +535,12 @@ export function getSyncQueue() {
 
 export function enqueueSyncAction(action) {
   const queue = getSyncQueue();
+  if (action?.type === 'UPLOAD_SONG' && action.songId) {
+    const duplicate = queue.some(
+      (q) => q.type === 'UPLOAD_SONG' && String(q.songId) === String(action.songId)
+    );
+    if (duplicate) return;
+  }
   const entry = {
     id: genId('sync'),
     ...action,
@@ -494,10 +571,15 @@ function removeQueuedUploadsBySongIds(songIds) {
 export function mergeOfflineSongsIntoList(serverSongs = []) {
   const list = Array.isArray(serverSongs) ? serverSongs : [];
   const localAll = getAllOfflineSongs();
+  const serverIds = new Set(list.map((srv) => String(srv._id)));
+  const serverKeys = new Set(list.map((srv) => normalizeTrackKey(srv)));
   const unsynced = localAll.filter(
-    (s) => String(s._id).startsWith('off_') && !list.some((srv) => srv._id === s._id)
+    (s) =>
+      String(s._id).startsWith('off_') &&
+      !serverIds.has(String(s._id)) &&
+      !serverKeys.has(normalizeTrackKey(s))
   );
-  return [...unsynced, ...list];
+  return dedupeSongsList([...unsynced, ...list]);
 }
 
 export async function hydratePendingFromIDB() {
@@ -511,10 +593,12 @@ export async function hydratePendingFromIDB() {
     if (idbPendingSongs.length > 0) {
       const existing = getAllOfflineSongs();
       const map = new Map(existing.map((s) => [s._id, s]));
+      const existingKeys = new Set(existing.map((s) => normalizeTrackKey(s)));
       let changed = false;
       idbPendingSongs.forEach((p) => {
-        if (p && p._id && !map.has(p._id)) {
+        if (p && p._id && !map.has(p._id) && !existingKeys.has(normalizeTrackKey(p))) {
           map.set(p._id, p);
+          existingKeys.add(normalizeTrackKey(p));
           changed = true;
         }
       });
@@ -609,15 +693,20 @@ export function hydrateFromOnlineResponse(url, method, data) {
     if (cleanUrl === '/api/music/songs/charts' || cleanUrl === '/api/music/songs') {
       if (Array.isArray(payload) && payload.length > 0) {
         const existing = getAllOfflineSongs();
-        const nonApproved = existing.filter((s) => s.status && s.status !== 'approved');
-        const offlinePending = existing.filter((s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id));
+        const serverKeys = new Set(payload.map((p) => normalizeTrackKey(p)));
+        const nonApproved = existing.filter((s) => s.status && s.status !== 'approved' && !serverKeys.has(normalizeTrackKey(s)));
+        const offlinePending = existing.filter(
+          (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !serverKeys.has(normalizeTrackKey(s))
+        );
         const merged = [...payload.map((s) => ({ ...s, status: s.status || 'approved' })), ...nonApproved, ...offlinePending];
-        const dedup = Array.from(new Map(merged.map((s) => [s._id, s])).values());
-        saveAllOfflineSongs(dedup);
+        saveAllOfflineSongs(merged);
       }
     } else if (cleanUrl === '/admin/songs' && Array.isArray(payload)) {
       const existing = getAllOfflineSongs();
-      const offlinePending = existing.filter((s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id));
+      const serverKeys = new Set(payload.map((p) => normalizeTrackKey(p)));
+      const offlinePending = existing.filter(
+        (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !serverKeys.has(normalizeTrackKey(s))
+      );
       saveAllOfflineSongs([...payload, ...offlinePending]);
     } else if (cleanUrl === '/admin/users' && Array.isArray(payload)) {
       const normalized = payload.map((u) => ({
@@ -643,7 +732,10 @@ export function hydrateFromOnlineResponse(url, method, data) {
       }
       if (Array.isArray(payload.allSongs)) {
         const existing = getAllOfflineSongs();
-        const offlinePending = existing.filter((s) => String(s._id).startsWith('off_') && !payload.allSongs.some((p) => p._id === s._id));
+        const serverKeys = new Set(payload.allSongs.map((p) => normalizeTrackKey(p)));
+        const offlinePending = existing.filter(
+          (s) => String(s._id).startsWith('off_') && !payload.allSongs.some((p) => p._id === s._id) && !serverKeys.has(normalizeTrackKey(s))
+        );
         saveAllOfflineSongs([...payload.allSongs, ...offlinePending]);
       }
       if (Array.isArray(payload.allUsers)) {
@@ -806,13 +898,24 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
 
   const audioMeta = await extractClientAudioMetadata(file);
   const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';
+  const artistName = currentUser.username || (currentUser.email ? currentUser.email.split('@')[0] : 'Artist');
+  const candidateKey = normalizeTrackKey({ title: title.trim(), artistName });
+  const existingSongs = getAllOfflineSongs();
+  const existingDup = existingSongs.find(
+    (s) => String(s._id).startsWith('off_') && normalizeTrackKey(s) === candidateKey
+  );
+  if (existingDup) {
+    await saveAudioBlobOffline(existingDup, file).catch(() => {});
+    return existingDup;
+  }
+
   const songId = genId('off_song');
   const song = {
     _id: songId,
     title: title.trim(),
     artist: currentUser._id,
     artistEmail: currentUser.email || '',
-    artistName: currentUser.username || (currentUser.email ? currentUser.email.split('@')[0] : 'Artist'),
+    artistName,
     genre: genre || 'other',
     album: (album || '').trim(),
     fileUrl: '',
@@ -834,8 +937,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
 
   await saveAudioBlobOffline(song, file);
   await cachePendingSongMetadataIDB(song);
-  const songs = getAllOfflineSongs();
-  saveAllOfflineSongs([song, ...songs]);
+  saveAllOfflineSongs([song, ...existingSongs]);
 
   logOfflineActivity({
     action: initialStatus === 'approved' ? 'song_approved' : 'song_uploaded',
@@ -855,6 +957,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
       genre: song.genre,
       album: song.album,
       artistName: song.artistName,
+      artistEmail: song.artistEmail,
       duration: song.duration,
       bitRate: song.bitRate,
       fileSize: song.fileSize,
@@ -897,7 +1000,7 @@ function dataUrlToBlob(dataUrl) {
 
 function buildOfflineDashboard(user) {
   const populatedUser = populateUserPlan(user);
-  const allSongs = getAllOfflineSongs();
+  const allSongs = dedupeSongsList(getAllOfflineSongs());
   const logs = readJSON(STREAM_LOGS_KEY, []);
   const users = readJSON(USERS_KEY, DEFAULT_USERS);
   const dashboardData = { user: populatedUser };
@@ -915,11 +1018,13 @@ function buildOfflineDashboard(user) {
     dashboardData.plan = populatedUser.plan;
   } else if (populatedUser.role === 'artist') {
     const emailLower = (populatedUser.email || '').toLowerCase();
-    const mySongs = allSongs.filter(
-      (s) =>
-        s.artist === populatedUser._id ||
-        s.artistName === populatedUser.username ||
-        (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower)
+    const mySongs = dedupeSongsList(
+      allSongs.filter(
+        (s) =>
+          s.artist === populatedUser._id ||
+          s.artistName === populatedUser.username ||
+          (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower)
+      )
     );
     dashboardData.mySongs = mySongs;
     dashboardData.totalPlays = mySongs.reduce((acc, s) => acc + (s.plays || 0), 0);
@@ -1758,31 +1863,34 @@ export async function handleOfflineRequest(config) {
   throw makeHttpError(503, 'Offline fallback unavailable for this action');
 }
 
-let flushing = false;
+let activeFlushPromise = null;
 export async function flushSyncQueue(apiClient) {
-  if (flushing || (typeof navigator !== 'undefined' && !navigator.onLine)) return 0;
-  await hydratePendingFromIDB();
-  const queue = getSyncQueue();
-  if (queue.length === 0) return 0;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+  if (activeFlushPromise) return activeFlushPromise;
 
-  flushing = true;
-  const remaining = [];
-  let syncedCount = 0;
-  let needsAuth = false;
+  activeFlushPromise = (async () => {
+    await hydratePendingFromIDB();
+    const queue = getSyncQueue();
+    if (queue.length === 0) return 0;
 
-  try {
+    const remaining = [];
+    const syncedUploadKeys = new Set();
+    let syncedCount = 0;
+    let needsAuth = false;
+    const syncConfig = { _isSyncFlush: true };
+
     for (const item of queue) {
       try {
         if (item.type === 'REGISTER_USER') {
           let res;
           try {
-            res = await apiClient.post('/auth/register', item.payload);
+            res = await apiClient.post('/auth/register', item.payload, syncConfig);
           } catch (regErr) {
             if (regErr?.response?.status === 409 && item.payload?.email && item.payload?.password) {
               res = await apiClient.post('/auth/login', {
                 email: item.payload.email,
                 password: item.payload.password
-              });
+              }, syncConfig);
             } else {
               throw regErr;
             }
@@ -1804,13 +1912,22 @@ export async function flushSyncQueue(apiClient) {
         }
 
         if (item.type === 'UPDATE_PROFILE') {
-          await apiClient.put('/auth/profile', item.payload);
+          await apiClient.put('/auth/profile', item.payload, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'SUBSCRIBE_PLAN') {
-          await apiClient.post('/auth/subscribe', item.payload);
+          await apiClient.post('/auth/subscribe', item.payload, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'UPLOAD_SONG') {
           const localSong = getAllOfflineSongs().find((s) => s._id === item.songId);
+          const trackKey = normalizeTrackKey({
+            title: item.payload?.title || localSong?.title,
+            artistName: item.payload?.artistName || localSong?.artistName
+          });
+          if (syncedUploadKeys.has(trackKey)) {
+            await removePendingSongMetadataIDB(item.songId).catch(() => {});
+            continue;
+          }
+
           const rec = await getOfflineAudioRecord(item.songId);
           let uploadBlob = null;
           if (rec?.blob) {
@@ -1831,6 +1948,9 @@ export async function flushSyncQueue(apiClient) {
           if (item.payload?.artistName || localSong?.artistName) {
             fd.append('artistName', item.payload?.artistName || localSong.artistName);
           }
+          if (item.payload?.artistEmail || localSong?.artistEmail) {
+            fd.append('artistEmail', item.payload?.artistEmail || localSong.artistEmail);
+          }
           if (item.payload?.duration || localSong?.duration) {
             fd.append('duration', String(item.payload?.duration || localSong.duration));
           }
@@ -1847,52 +1967,61 @@ export async function flushSyncQueue(apiClient) {
             fd.append('coverUrl', coverSource);
           }
 
-          const res = await apiClient.post('/api/music/songs/upload', fd, { timeout: 300000 });
+          const res = await apiClient.post('/api/music/songs/upload', fd, { timeout: 300000, _isSyncFlush: true });
           const uploaded = res?.data?.data;
           if (uploaded?._id && !uploaded.offlineCreated) {
+            syncedUploadKeys.add(trackKey);
             await saveAudioBlobOffline(uploaded, uploadBlob).catch(() => {});
-            await removePendingSongMetadataIDB(item.songId);
-            const songs = getAllOfflineSongs().filter((s) => s._id !== item.songId);
-            saveAllOfflineSongs([uploaded, ...songs]);
+            const currentAll = getAllOfflineSongs();
+            const matchingOffIds = currentAll
+              .filter((s) => String(s._id).startsWith('off_') && (s._id === item.songId || normalizeTrackKey(s) === trackKey))
+              .map((s) => s._id);
+            await Promise.all([
+              removePendingSongMetadataIDB(item.songId).catch(() => {}),
+              ...matchingOffIds.map((id) => removePendingSongMetadataIDB(id).catch(() => {}))
+            ]);
+            const offSet = new Set([item.songId, ...matchingOffIds]);
+            const remainingSongs = currentAll.filter((s) => !offSet.has(s._id));
+            saveAllOfflineSongs([uploaded, ...remainingSongs]);
             if (localSong?.status === 'approved' && uploaded.status === 'pending') {
-              await apiClient.post('/admin/approve-song', { songId: uploaded._id }).catch(() => {});
+              await apiClient.post('/admin/approve-song', { songId: uploaded._id }, syncConfig).catch(() => {});
             } else if (localSong?.status === 'rejected' && uploaded.status !== 'rejected') {
-              await apiClient.post('/admin/reject-song', { songId: uploaded._id }).catch(() => {});
+              await apiClient.post('/admin/reject-song', { songId: uploaded._id }, syncConfig).catch(() => {});
             }
           }
           syncedCount += 1;
         } else if (item.type === 'ADMIN_APPROVE_SONG') {
-          await apiClient.post('/admin/approve-song', item.payload);
+          await apiClient.post('/admin/approve-song', item.payload, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_APPROVE_SONGS') {
-          await apiClient.post('/admin/approve-songs', item.payload);
+          await apiClient.post('/admin/approve-songs', item.payload, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_REJECT_SONG') {
-          await apiClient.post('/admin/reject-song', item.payload);
+          await apiClient.post('/admin/reject-song', item.payload, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_REJECT_SONGS') {
-          await apiClient.post('/admin/reject-songs', item.payload);
+          await apiClient.post('/admin/reject-songs', item.payload, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_UPDATE_SONG') {
-          await apiClient.put(`/admin/songs/${item.payload.songId}`, item.payload.updates);
+          await apiClient.put(`/admin/songs/${item.payload.songId}`, item.payload.updates, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_DELETE_SONG') {
-          await apiClient.delete(`/admin/songs/${item.payload.songId}`);
+          await apiClient.delete(`/admin/songs/${item.payload.songId}`, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_DELETE_SONGS') {
-          await apiClient.post('/admin/delete-songs', item.payload);
+          await apiClient.post('/admin/delete-songs', item.payload, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_FREEZE_USER') {
-          await apiClient.post(`/admin/users/${item.payload.userId}/freeze`);
+          await apiClient.post(`/admin/users/${item.payload.userId}/freeze`, {}, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_UPDATE_USER') {
-          await apiClient.put(`/admin/users/${item.payload.userId}`, item.payload.updates);
+          await apiClient.put(`/admin/users/${item.payload.userId}`, item.payload.updates, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_DELETE_USER') {
-          await apiClient.delete(`/admin/users/${item.payload.userId}`);
+          await apiClient.delete(`/admin/users/${item.payload.userId}`, syncConfig);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_UPDATE_SETTINGS') {
-          await apiClient.put('/admin/settings', item.payload);
+          await apiClient.put('/admin/settings', item.payload, syncConfig);
           syncedCount += 1;
         }
       } catch (err) {
@@ -1918,9 +2047,10 @@ export async function flushSyncQueue(apiClient) {
         detail: { count: remaining.length, syncedCount, needsAuth }
       }));
     }
-  } finally {
-    flushing = false;
-  }
+    return syncedCount;
+  })().finally(() => {
+    activeFlushPromise = null;
+  });
 
-  return syncedCount;
+  return activeFlushPromise;
 }

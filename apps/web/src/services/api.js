@@ -25,7 +25,7 @@ api.interceptors.request.use((config) => {
     (url.startsWith('/admin/songs/off_') &&
       (config.method?.toLowerCase() === 'delete' || config.method?.toLowerCase() === 'put'));
 
-  if (isOffline || isLocalSongAction) {
+  if ((isOffline || isLocalSongAction) && !config._isSyncFlush && !config._skipOfflineFallback) {
     config.adapter = () => handleOfflineRequest(config);
   }
   return config;
@@ -41,9 +41,11 @@ api.interceptors.response.use(
     const reqUrl = error?.config?.url || '';
     const isAuthAttempt = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
     const token = getStoredToken();
+    const skipOffline = Boolean(error?.config?._isSyncFlush || error?.config?._skipOfflineFallback);
 
     // Network unreachable, timeout, 5xx server/proxy error, or offline token on non-auth routes -> serve from local offline engine
     if (
+      !skipOffline &&
       error?.config &&
       (!error?.response || status >= 500 || (status === 401 && !isAuthAttempt && token?.startsWith('offline.')))
     ) {
@@ -54,7 +56,7 @@ api.interceptors.response.use(
       }
     }
 
-    if (status === 401 && !isAuthAttempt && token) {
+    if (status === 401 && !isAuthAttempt && token && !error?.config?._isSyncFlush) {
       if (!token.startsWith('offline.')) {
         clearStoredSession();
         window.dispatchEvent(new CustomEvent('smartplay:auth-expired'));

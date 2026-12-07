@@ -9,6 +9,7 @@ import { resolveAssetUrl } from '../config';
 import {
   handleOfflineRequest,
   mergeOfflineSongsIntoList,
+  dedupeSongsList,
   hydratePendingFromIDB,
   flushSyncQueue,
   getStoredToken,
@@ -75,15 +76,17 @@ export default function Dashboard() {
       if (user.role === 'artist' && dash) {
         const merged = mergeOfflineSongsIntoList(dash.mySongs || []);
         const emailLower = (user.email || '').toLowerCase();
-        const myMerged = merged.filter((s) => {
-          if (!String(s._id).startsWith('off_')) return true;
-          return (
-            s.artist === user.id ||
-            s.artist === user._id ||
-            (user.username && s.artistName === user.username) ||
-            (emailLower && s.artistEmail?.toLowerCase() === emailLower)
-          );
-        });
+        const myMerged = dedupeSongsList(
+          merged.filter((s) => {
+            if (!String(s._id).startsWith('off_')) return true;
+            return (
+              s.artist === user.id ||
+              s.artist === user._id ||
+              (user.username && s.artistName === user.username) ||
+              (emailLower && s.artistEmail?.toLowerCase() === emailLower)
+            );
+          })
+        );
         dash = {
           ...dash,
           mySongs: myMerged,

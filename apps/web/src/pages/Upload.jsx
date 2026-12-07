@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -26,6 +26,7 @@ export default function Upload() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [settings, setSettings] = useState(() => getAppSettingsOffline());
+  const submittingRef = useRef(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -40,6 +41,7 @@ export default function Upload() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || uploading) return;
     if (uploadsBlocked) {
       setError('Uploads are currently disabled by an administrator.');
       return;
@@ -54,12 +56,13 @@ export default function Upload() {
       return;
     }
 
+    submittingRef.current = true;
     setUploading(true);
     setUploadProgress(0);
     setError('');
     setSuccess('');
 
-    const saveLocallyOffline = async () => {
+    const saveLocallyOffline = async (customMessage = '') => {
       setUploadProgress(40);
       const coverDataUrl = coverFile ? await fileToDataUrl(coverFile) : '';
       const song = await uploadSongOffline({
@@ -71,9 +74,10 @@ export default function Upload() {
       });
       setUploadProgress(100);
       setSuccess(
-        song.status === 'approved'
-          ? 'Song saved offline & published to your library! Will sync automatically when online.'
-          : 'Song saved offline & queued for admin approval! Will sync automatically when online.'
+        customMessage ||
+          (song.status === 'approved'
+            ? 'Song saved offline & published to your library! Will sync automatically when online.'
+            : 'Song saved offline & queued for admin approval! Will sync automatically when online.')
       );
       setTimeout(() => navigate('/library'), 1600);
     };
@@ -84,6 +88,7 @@ export default function Upload() {
       } catch (err) {
         setError(err.response?.data?.error?.message || err.message || 'Offline save failed.');
       } finally {
+        submittingRef.current = false;
         setUploading(false);
       }
       return;
@@ -95,6 +100,13 @@ export default function Upload() {
         await flushSyncQueue(api).catch(() => {});
       }
 
+      if (!getStoredToken() || getStoredToken()?.startsWith('offline.')) {
+        await saveLocallyOffline(
+          'Saved to this device! Please sign in online once so your track uploads directly to Admin for approval.'
+        );
+        return;
+      }
+
       const audioMeta = await extractClientAudioMetadata(file);
       const formData = new FormData();
       formData.append('file', file);
@@ -102,11 +114,14 @@ export default function Upload() {
       formData.append('title', title.trim());
       formData.append('genre', genre || 'other');
       formData.append('album', album.trim() || '');
+      if (user?.username) formData.append('artistName', user.username);
+      if (user?.email) formData.append('artistEmail', user.email);
       if (audioMeta.duration) formData.append('duration', String(audioMeta.duration));
       if (audioMeta.bitRate) formData.append('bitRate', String(audioMeta.bitRate));
 
       const response = await api.post('/api/music/songs/upload', formData, {
         timeout: 300000,
+        _skipOfflineFallback: true,
         onUploadProgress: (progressEvent) => {
           if (progressEvent.total) {
             const pct = Math.min(99, Math.round((progressEvent.loaded * 100) / progressEvent.total));
@@ -140,6 +155,7 @@ export default function Upload() {
         } catch (offlineErr) {
           setError(offlineErr.message || 'Upload failed.');
         } finally {
+          submittingRef.current = false;
           setUploading(false);
         }
         return;
@@ -157,6 +173,7 @@ export default function Upload() {
       }
       setError(errorMessage);
     } finally {
+      submittingRef.current = false;
       setUploading(false);
     }
   };

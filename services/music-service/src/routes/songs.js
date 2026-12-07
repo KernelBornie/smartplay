@@ -410,17 +410,45 @@ router.post('/upload', (req, res, next) => {
     const bitRateVal = Number(req.body.bitRate) || extracted.bitRate || (durationVal > 0 && fileSizeVal > 0 ? Math.round((fileSizeVal * 8) / durationVal / 1000) : 0);
 
     if (!isDBConnected()) {
-      const dbUser = mockStore.users.find(
-        u => u._id === req.user.id || (req.user.email && u.email.toLowerCase() === req.user.email.toLowerCase())
-      );
+      const requestedArtistEmail = (req.body.artistEmail && String(req.body.artistEmail).trim().toLowerCase()) || '';
+      const dbUser =
+        (requestedArtistEmail && mockStore.users.find(u => (u.email || '').toLowerCase() === requestedArtistEmail)) ||
+        mockStore.users.find(
+          u => u._id === req.user.id || (req.user.email && u.email.toLowerCase() === req.user.email.toLowerCase())
+        );
       const artistName =
         (req.body.artistName && String(req.body.artistName).trim()) ||
         (dbUser ? dbUser.username : (req.user.email ? req.user.email.split('@')[0] : 'Unknown Artist'));
+      const artistEmail = requestedArtistEmail || (dbUser ? dbUser.email : (req.user.email || ''));
+      const artistId = dbUser ? dbUser._id : req.user.id;
+      const normTitle = String(title).trim().toLowerCase().replace(/\s+/g, ' ');
+      const normArtist = String(artistName).trim().toLowerCase().replace(/\s+/g, ' ');
+
+      const duplicate = mockStore.songs.find((s) => {
+        const sTitle = String(s.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const sArtist = String(s.artistName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const sameOwner =
+          (artistEmail && s.artistEmail && s.artistEmail.toLowerCase() === artistEmail.toLowerCase()) ||
+          String(s.artist) === String(artistId) ||
+          sArtist === normArtist;
+        return sTitle === normTitle && sameOwner && s.status === 'pending';
+      });
+      if (duplicate) {
+        try { fs.unlinkSync(audioFile.path); } catch {}
+        if (coverFile) { try { fs.unlinkSync(coverFile.path); } catch {} }
+        return res.status(200).json({
+          success: true,
+          message: 'Song already submitted and pending admin approval',
+          data: duplicate,
+          requestId: req.requestId
+        });
+      }
+
       const song = {
         _id: mockStore.genId(),
-        title,
-        artist: dbUser ? dbUser._id : req.user.id,
-        artistEmail: dbUser ? dbUser.email : (req.user.email || ''),
+        title: String(title).trim(),
+        artist: artistId,
+        artistEmail,
         artistName,
         genre: genre || 'other',
         album: album || '',
@@ -458,10 +486,29 @@ router.post('/upload', (req, res, next) => {
     }
 
     const dbUser = await User.findById(req.user.id).select('username');
-    const artistName = dbUser ? dbUser.username : 'Unknown Artist';
+    const artistName =
+      (req.body.artistName && String(req.body.artistName).trim()) ||
+      (dbUser ? dbUser.username : 'Unknown Artist');
+    const normTitle = String(title).trim();
+
+    const existingPending = await Song.findOne({
+      artist: req.user.id,
+      status: 'pending',
+      title: new RegExp(`^${normTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
+    });
+    if (existingPending) {
+      try { fs.unlinkSync(audioFile.path); } catch {}
+      if (coverFile) { try { fs.unlinkSync(coverFile.path); } catch {} }
+      return res.status(200).json({
+        success: true,
+        message: 'Song already submitted and pending admin approval',
+        data: existingPending,
+        requestId: req.requestId
+      });
+    }
 
     const song = await Song.create({
-      title,
+      title: normTitle,
       artist: req.user.id,
       artistName,
       genre: genre || 'other',

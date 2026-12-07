@@ -422,8 +422,20 @@ function loadPersistedStore() {
       data.songs.forEach(s => {
         if (s && s._id) byId.set(s._id, s);
       });
+      const seenPending = new Set();
+      const cleaned = [];
+      for (const s of byId.values()) {
+        if (s.status === 'pending') {
+          const t = String(s.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          const a = String(s.artistName || s.artist || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          const key = `${t}::${a}`;
+          if (seenPending.has(key)) continue;
+          seenPending.add(key);
+        }
+        cleaned.push(s);
+      }
       songs.length = 0;
-      songs.push(...byId.values());
+      songs.push(...cleaned);
     }
 
     if (Array.isArray(data.streamLogs)) {
