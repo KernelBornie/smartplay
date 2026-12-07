@@ -14,7 +14,7 @@ import {
   getStoredToken,
   getSyncQueue
 } from '../services/offlineEngine';
-import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel } from '../components/AdminPanels';
+import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview } from '../components/AdminPanels';
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -28,6 +28,7 @@ export default function Dashboard() {
   const [statusFilter, setStatusFilter] = useState('pending'); // 'all' | 'pending' | 'approved' | 'rejected'
   const [songSearch, setSongSearch] = useState('');
   const [selectedSongIds, setSelectedSongIds] = useState([]);
+  const [hoveredSongId, setHoveredSongId] = useState(null);
   const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -186,6 +187,14 @@ export default function Dashboard() {
       window.clearInterval(intervalId);
     };
   }, [user, fetchDashboard]);
+
+  useEffect(() => {
+    if (!hoveredSongId) return undefined;
+    const autoHideTimer = window.setTimeout(() => {
+      setHoveredSongId(null);
+    }, 60000);
+    return () => window.clearTimeout(autoHideTimer);
+  }, [hoveredSongId]);
 
   const handleManualSync = async () => {
     setSyncingQueue(true);
@@ -399,9 +408,18 @@ export default function Dashboard() {
       <MotionBackground />
       <div style={{ position: 'relative', zIndex: 1, color: '#fff' }}>
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}>
-          <h2 style={{ fontSize: '28px', marginBottom: '20px' }}>
-            {role?.charAt(0).toUpperCase() + role?.slice(1)} Dashboard
-          </h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '20px' }}>
+            <h2 style={{ fontSize: '28px', margin: 0 }}>
+              {(user?.isOwner || user?.email?.toLowerCase() === 'bornfacek135@gmail.com')
+                ? 'Platform Owner / Admin Dashboard'
+                : `${role?.charAt(0).toUpperCase() + role?.slice(1)} Dashboard`}
+            </h2>
+            {(user?.isOwner || user?.email?.toLowerCase() === 'bornfacek135@gmail.com') && (
+              <span style={{ padding: '4px 10px', borderRadius: '12px', fontSize: '12px', fontWeight: 'bold', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1255' }}>
+                👑 Platform Owner / Admin
+              </span>
+            )}
+          </div>
 
           {role === 'listener' && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }}>
@@ -731,12 +749,17 @@ export default function Dashboard() {
                         const isPending = status === 'pending';
                         const isSelected = isPending && selectedPendingIds.includes(song._id);
                         const isOfflineQueued = String(song._id).startsWith('off_') || song.offlineCreated;
+                        const isHovered = hoveredSongId === song._id;
                         return (
                           <div
                             key={song._id}
+                            onMouseEnter={() => setHoveredSongId(song._id)}
+                            onMouseLeave={() => setHoveredSongId((cur) => (cur === song._id ? null : cur))}
                             style={{
+                              position: 'relative',
+                              zIndex: isHovered ? 30 : 1,
                               background: isSelected ? '#16241a' : '#181818',
-                              border: isSelected ? '1px solid #1db95488' : '1px solid #2a2a2a',
+                              border: isSelected ? '1px solid #1db95488' : isHovered ? '1px solid #3c3c3c' : '1px solid #2a2a2a',
                               borderRadius: '10px',
                               padding: '12px 14px',
                               display: 'flex',
@@ -746,6 +769,7 @@ export default function Dashboard() {
                               gap: '12px'
                             }}
                           >
+                            <TrackMetadataPreview song={song} visible={isHovered} />
                             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
                               {isPending && (
                                 <input
@@ -769,6 +793,24 @@ export default function Dashboard() {
                                       Offline Queued
                                     </span>
                                   )}
+                                  <button
+                                    type="button"
+                                    onFocus={() => setHoveredSongId(song._id)}
+                                    onBlur={() => setHoveredSongId((cur) => (cur === song._id ? null : cur))}
+                                    onClick={() => setHoveredSongId((cur) => (cur === song._id ? null : song._id))}
+                                    aria-label={`Preview metadata for ${song.title}`}
+                                    style={{
+                                      fontSize: '11px',
+                                      padding: '1px 7px',
+                                      borderRadius: '10px',
+                                      background: isHovered ? '#1db95422' : '#222',
+                                      color: isHovered ? '#1db954' : '#999',
+                                      border: isHovered ? '1px solid #1db95444' : '1px solid #333',
+                                      cursor: 'pointer'
+                                    }}
+                                  >
+                                    ⓘ Info
+                                  </button>
                                 </div>
                                 <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
                                   {song.artistName || song.artist?.username || 'Unknown Artist'} · {song.genre || 'other'} ·{' '}

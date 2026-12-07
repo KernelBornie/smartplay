@@ -7,6 +7,8 @@ const songSchema = new mongoose.Schema({
   genre: { type: String, default: 'other' },
   album: { type: String },
   duration: { type: Number, default: 0 },
+  fileSize: { type: Number, default: 0 },
+  bitRate: { type: Number, default: 0 },
   fileUrl: { type: String, required: true },
   coverImage: { type: String, default: '' },
   status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },

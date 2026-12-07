@@ -9,7 +9,26 @@ import api from './services/api';
 import { flushSyncQueue } from './services/offlineEngine';
 import './index.css';
 
-registerSW({ immediate: true });
+const updateSW = registerSW({
+  immediate: true,
+  onNeedRefresh() {
+    updateSW(true);
+  }
+});
+
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  let reloading = false;
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    try {
+      if (sessionStorage.getItem('smartplay_sw_reloaded') === '1') return;
+      sessionStorage.setItem('smartplay_sw_reloaded', '1');
+    } catch {}
+    reloading = true;
+    window.location.reload();
+  });
+}
 
 if (typeof navigator !== 'undefined' && navigator.onLine) {
   flushSyncQueue(api).catch(() => {});

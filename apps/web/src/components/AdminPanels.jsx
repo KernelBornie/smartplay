@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { resolveAssetUrl } from '../config';
 
 const ACTION_META = {
   song_approved: { label: 'APPROVED', bg: '#1db95422', color: '#1db954', border: '#1db95444' },
@@ -143,6 +144,7 @@ export function UserManagementPanel({
 }) {
   const [search, setSearch] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [expandedUser, setExpandedUser] = useState(null);
 
   const q = search.trim().toLowerCase();
   const filteredUsers = q
@@ -184,19 +186,54 @@ export function UserManagementPanel({
                 gap: '12px'
               }}
             >
-              <div>
-                <div style={{ fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span>{u.username}</span>
-                  {u.isOwner && (
-                    <span style={{ padding: '2px 7px', borderRadius: '8px', fontSize: '10px', fontWeight: 'bold', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
-                      OWNER
-                    </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <button
+                  type="button"
+                  onClick={() => setExpandedUser(u)}
+                  title="Click to expand profile picture"
+                  aria-label={`Expand ${u.username || 'user'} profile picture`}
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '50%',
+                    padding: 0,
+                    border: '1px solid #333',
+                    background: '#222',
+                    color: '#fff',
+                    cursor: 'pointer',
+                    overflow: 'hidden',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontWeight: 'bold',
+                    fontSize: '15px',
+                    flexShrink: 0
+                  }}
+                >
+                  {u.profilePicture ? (
+                    <img
+                      src={resolveAssetUrl(u.profilePicture)}
+                      alt={u.username || 'Profile'}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <span>{(u.username || u.email || '?')[0]?.toUpperCase()}</span>
                   )}
-                  {isSelf && <span style={{ color: '#1db954', fontSize: '11px' }}>(You)</span>}
-                  {u.frozen && <span style={{ color: '#e74c3c', fontSize: '12px' }}>(Frozen)</span>}
-                </div>
-                <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
-                  {u.email} · Streams: {u.totalStreams || 0} · Earnings: ${Number(u.totalEarnings || 0).toFixed(2)}
+                </button>
+                <div>
+                  <div style={{ fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span>{u.username}</span>
+                    {u.isOwner && (
+                      <span style={{ padding: '2px 7px', borderRadius: '8px', fontSize: '10px', fontWeight: 'bold', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
+                        OWNER
+                      </span>
+                    )}
+                    {isSelf && <span style={{ color: '#1db954', fontSize: '11px' }}>(You)</span>}
+                    {u.frozen && <span style={{ color: '#e74c3c', fontSize: '12px' }}>(Frozen)</span>}
+                  </div>
+                  <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
+                    {u.email} · Streams: {u.totalStreams || 0} · Earnings: ${Number(u.totalEarnings || 0).toFixed(2)}
+                  </div>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -266,6 +303,17 @@ export function UserManagementPanel({
             </div>
           );
         })
+      )}
+      {expandedUser && (
+        <ProfilePictureDialog
+          open={Boolean(expandedUser)}
+          onClose={() => setExpandedUser(null)}
+          imageUrl={expandedUser.profilePicture ? resolveAssetUrl(expandedUser.profilePicture) : ''}
+          username={expandedUser.username}
+          email={expandedUser.email}
+          role={expandedUser.role}
+          isOwner={Boolean(expandedUser.isOwner)}
+        />
       )}
     </div>
   );
@@ -458,5 +506,256 @@ export function AdminSettingsPanel({ settings, onSave, saving }) {
         </button>
       </div>
     </form>
+  );
+}
+
+export function formatTrackFileSize(bytes) {
+  const num = Number(bytes || 0);
+  if (!num || num <= 0) return 'Unknown';
+  if (num < 1024) return `${num} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+  return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatTrackBitRate(song) {
+  const direct = Number(song?.bitRate || song?.bitrate || 0);
+  if (direct > 0) return `${direct} kbps`;
+  const size = Number(song?.fileSize || 0);
+  const dur = Number(song?.duration || 0);
+  if (size > 0 && dur > 0) {
+    return `${Math.round((size * 8) / dur / 1000)} kbps`;
+  }
+  return 'Standard';
+}
+
+export function formatTrackUploadTime(ts) {
+  if (!ts) return 'Unknown';
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch {
+    return String(ts);
+  }
+}
+
+export function TrackMetadataPreview({ song, visible }) {
+  if (!visible || !song) return null;
+  return (
+    <div
+      role="tooltip"
+      style={{
+        position: 'absolute',
+        left: '48px',
+        top: 'calc(100% + 4px)',
+        zIndex: 60,
+        minWidth: '250px',
+        maxWidth: '320px',
+        background: '#111613',
+        border: '1px solid #1db95466',
+        borderRadius: '10px',
+        padding: '10px 12px',
+        boxShadow: '0 12px 28px rgba(0,0,0,0.65)',
+        pointerEvents: 'none',
+        color: '#fff',
+        fontSize: '12px'
+      }}
+    >
+      <div style={{ fontWeight: 'bold', color: '#1db954', marginBottom: '6px', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+        Track Metadata Preview
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '92px 1fr', gap: '4px 8px', alignItems: 'center' }}>
+        <span style={{ color: '#888' }}>File Size</span>
+        <span style={{ color: '#f1f1f1', fontWeight: '600' }}>{formatTrackFileSize(song.fileSize)}</span>
+        <span style={{ color: '#888' }}>Bit Rate</span>
+        <span style={{ color: '#f1f1f1', fontWeight: '600' }}>{formatTrackBitRate(song)}</span>
+        <span style={{ color: '#888' }}>Uploaded</span>
+        <span style={{ color: '#f1f1f1', fontWeight: '600' }}>{formatTrackUploadTime(song.createdAt)}</span>
+        {song.album ? (
+          <>
+            <span style={{ color: '#888' }}>Album</span>
+            <span style={{ color: '#ccc' }}>{song.album}</span>
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function ProfilePictureDialog({ open, onClose, imageUrl, username, email, role, isOwner, onUploadNew }) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const autoCloseTimer = window.setTimeout(() => {
+      onClose();
+    }, 60000);
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(autoCloseTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Expanded profile picture"
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 3000,
+        background: 'rgba(0, 0, 0, 0.84)',
+        backdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '20px'
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: '100%',
+          maxWidth: '460px',
+          background: '#141414',
+          border: '1px solid #2b2b2b',
+          borderRadius: '16px',
+          padding: '20px',
+          color: '#fff',
+          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.7)'
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: '17px' }}>{username || 'User Profile'}</strong>
+            {isOwner && (
+              <span style={{ padding: '2px 8px', borderRadius: '8px', fontSize: '10px', fontWeight: 'bold', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
+                OWNER
+              </span>
+            )}
+            {role && (
+              <span style={{ padding: '2px 8px', borderRadius: '8px', fontSize: '11px', background: '#1db95422', color: '#1db954', textTransform: 'capitalize' }}>
+                {role}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close profile picture dialog"
+            style={{
+              background: '#222',
+              border: '1px solid #333',
+              color: '#ddd',
+              borderRadius: '8px',
+              width: '32px',
+              height: '32px',
+              fontSize: '15px',
+              cursor: 'pointer'
+            }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div
+          style={{
+            width: '100%',
+            aspectRatio: '1 / 1',
+            maxHeight: '420px',
+            borderRadius: '12px',
+            overflow: 'hidden',
+            background: '#1c1c1c',
+            border: '1px solid #2a2a2a',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center'
+          }}
+        >
+          {imageUrl ? (
+            <img
+              src={imageUrl}
+              alt={username || 'Profile picture'}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+            />
+          ) : (
+            <div style={{ textAlign: 'center', color: '#888' }}>
+              <div style={{
+                width: '120px',
+                height: '120px',
+                borderRadius: '50%',
+                background: '#2a2a2a',
+                margin: '0 auto 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '48px',
+                color: '#fff',
+                fontWeight: 'bold'
+              }}>
+                {(username || email || '?')[0]?.toUpperCase()}
+              </div>
+              <div style={{ fontSize: '13px' }}>No profile photo uploaded yet</div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '14px' }}>
+          <span style={{ fontSize: '12px', color: '#888' }}>{email || ''}</span>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            {onUploadNew && (
+              <label
+                style={{
+                  padding: '8px 14px',
+                  background: '#1db954',
+                  color: '#000',
+                  borderRadius: '8px',
+                  fontWeight: 'bold',
+                  fontSize: '12px',
+                  cursor: 'pointer'
+                }}
+              >
+                Change Photo
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    onUploadNew(e);
+                    onClose();
+                  }}
+                  style={{ display: 'none' }}
+                />
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                padding: '8px 14px',
+                background: '#252525',
+                color: '#fff',
+                border: '1px solid #333',
+                borderRadius: '8px',
+                fontWeight: 'bold',
+                fontSize: '12px',
+                cursor: 'pointer'
+              }}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

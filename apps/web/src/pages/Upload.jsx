@@ -6,6 +6,7 @@ import { saveAudioBlobOffline } from '../services/offlineStore';
 import {
   uploadSongOffline,
   fileToDataUrl,
+  extractClientAudioMetadata,
   getAppSettingsOffline,
   flushSyncQueue,
   getStoredToken
@@ -94,12 +95,15 @@ export default function Upload() {
         await flushSyncQueue(api).catch(() => {});
       }
 
+      const audioMeta = await extractClientAudioMetadata(file);
       const formData = new FormData();
       formData.append('file', file);
       if (coverFile) formData.append('cover', coverFile);
       formData.append('title', title.trim());
       formData.append('genre', genre || 'other');
       formData.append('album', album.trim() || '');
+      if (audioMeta.duration) formData.append('duration', String(audioMeta.duration));
+      if (audioMeta.bitRate) formData.append('bitRate', String(audioMeta.bitRate));
 
       const response = await api.post('/api/music/songs/upload', formData, {
         timeout: 300000,

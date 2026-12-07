@@ -7,6 +7,20 @@ import { getSyncQueue, getStoredToken } from '../services/offlineEngine';
 function InstallGuideModal({ onClose, isIOS, isAndroid, isInIframe, isInstallable, onNativeInstall }) {
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '/';
 
+  useEffect(() => {
+    const autoCloseTimer = window.setTimeout(() => {
+      onClose();
+    }, 60000);
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(autoCloseTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
   return (
     <div
       onClick={onClose}
@@ -226,6 +240,17 @@ export function PWAInstallBanner() {
   });
   const [showGuide, setShowGuide] = useState(false);
 
+  useEffect(() => {
+    if (isInstalled || dismissed) return undefined;
+    const autoHideTimer = window.setTimeout(() => {
+      setDismissed(true);
+      try {
+        sessionStorage.setItem('smartplay_install_banner_dismissed', '1');
+      } catch {}
+    }, 60000);
+    return () => window.clearTimeout(autoHideTimer);
+  }, [isInstalled, dismissed]);
+
   if (isInstalled || dismissed) return null;
 
   const handleAction = async () => {
@@ -329,59 +354,119 @@ export function OfflineIndicator() {
     const tok = getStoredToken();
     return q.length > 0 && (!tok || tok.startsWith('offline.')) && !q.some((item) => item.type === 'REGISTER_USER');
   });
+  const [visible, setVisible] = useState(() => {
+    const q = getSyncQueue();
+    const online = typeof navigator === 'undefined' || navigator.onLine;
+    return !online || q.length > 0;
+  });
 
   useEffect(() => {
     const onQueueUpdate = (e) => {
       const q = getSyncQueue();
       const tok = getStoredToken();
-      setPendingCount(e?.detail?.count ?? q.length);
+      const nextCount = e?.detail?.count ?? q.length;
+      setPendingCount(nextCount);
       if (typeof e?.detail?.needsAuth === 'boolean') {
         setNeedsAuth(e.detail.needsAuth);
       } else {
         setNeedsAuth(q.length > 0 && (!tok || tok.startsWith('offline.')) && !q.some((item) => item.type === 'REGISTER_USER'));
+      }
+      if (nextCount > 0) {
+        setVisible(true);
       }
     };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
     return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
   }, []);
 
-  if (isOnline && pendingCount === 0) return null;
+  useEffect(() => {
+    if (isOnline && pendingCount === 0) {
+      setVisible(false);
+      return undefined;
+    }
+    setVisible(true);
+    const hideTimer = window.setTimeout(() => {
+      setVisible(false);
+    }, 6000);
+    return () => window.clearTimeout(hideTimer);
+  }, [isOnline, pendingCount, needsAuth]);
+
+  if (!visible || (isOnline && pendingCount === 0)) return null;
 
   return (
-    <div style={{
-      position: 'fixed',
-      top: '16px',
-      left: '50%',
-      transform: 'translateX(-50%)',
-      zIndex: 2000,
-      background: isOnline ? (needsAuth ? '#f39c12' : '#1db954') : '#f39c12',
-      color: '#000',
-      padding: '6px 14px',
-      borderRadius: '20px',
-      fontSize: '12px',
-      fontWeight: 'bold',
-      boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px'
-    }}>
-      {isOnline ? (
-        needsAuth ? (
-          <span>
-            🔒 {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'} waiting —{' '}
-            <Link to="/login" style={{ color: '#000', textDecoration: 'underline', fontWeight: 'bold' }}>
-              Sign in online to sync
-            </Link>
-          </span>
+    <>
+      <style>{`
+        @keyframes smartplayToastPop {
+          0% { opacity: 0; transform: translateY(-10px) scale(0.96); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+      `}</style>
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          position: 'fixed',
+          top: '76px',
+          right: '20px',
+          maxWidth: 'calc(100vw - 40px)',
+          zIndex: 1200,
+          background: isOnline ? (needsAuth ? '#f39c12' : '#1db954') : '#f39c12',
+          color: '#000',
+          padding: '8px 14px',
+          borderRadius: '14px',
+          fontSize: '12px',
+          fontWeight: 'bold',
+          boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          animation: 'smartplayToastPop 0.24s ease-out'
+        }}
+      >
+        {isOnline ? (
+          needsAuth ? (
+            <span>
+              🔒 {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'} waiting —{' '}
+              <Link
+                to="/login"
+                onClick={() => setVisible(false)}
+                style={{ color: '#000', textDecoration: 'underline', fontWeight: 'bold' }}
+              >
+                Sign in online to sync
+              </Link>
+            </span>
+          ) : (
+            <span>🔄 Syncing {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'}...</span>
+          )
         ) : (
-          <span>🔄 Syncing {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'}...</span>
-        )
-      ) : (
-        <span>
-          📡 Offline Mode — All features active locally
-          {pendingCount > 0 ? ` (${pendingCount} queued)` : ''}
-        </span>
-      )}
-    </div>
+          <span>
+            📡 Offline Mode — All features active locally
+            {pendingCount > 0 ? ` (${pendingCount} queued)` : ''}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => setVisible(false)}
+          aria-label="Dismiss notification"
+          style={{
+            background: 'rgba(0,0,0,0.14)',
+            border: 'none',
+            color: '#000',
+            borderRadius: '50%',
+            width: '20px',
+            height: '20px',
+            lineHeight: '20px',
+            textAlign: 'center',
+            fontSize: '11px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            flexShrink: 0,
+            padding: 0
+          }}
+        >
+          ✕
+        </button>
+      </div>
+    </>
   );
 }

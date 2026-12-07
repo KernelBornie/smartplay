@@ -46,7 +46,7 @@ router.post('/register', async (req, res, next) => {
     }
 
     if (!isDBConnected()) {
-      const normalizedEmail = email.toLowerCase();
+      const normalizedEmail = email.trim().toLowerCase();
       const existing = mockStore.users.find(u => u.email.toLowerCase() === normalizedEmail);
       if (existing) return res.status(409).json({ success: false, error: { message: 'Email already registered' } });
 
@@ -114,7 +114,7 @@ router.post('/login', async (req, res, next) => {
     }
 
     if (!isDBConnected()) {
-      const normalizedEmail = email.toLowerCase();
+      const normalizedEmail = email.trim().toLowerCase();
       const user = mockStore.users.find(u => u.email.toLowerCase() === normalizedEmail);
       if (!user) return res.status(401).json({ success: false, error: { message: 'Invalid credentials' } });
       const isMatch = await bcrypt.compare(password, user.password);
@@ -124,7 +124,7 @@ router.post('/login', async (req, res, next) => {
       return res.json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner } } });
     }
 
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
     if (!user) return res.status(401).json({ success: false, error: { message: 'Invalid credentials' } });
     const isMatch = await user.comparePassword(password);
     if (!isMatch) return res.status(401).json({ success: false, error: { message: 'Invalid credentials' } });
@@ -221,7 +221,7 @@ router.get('/profile', async (req, res, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
 
     if (!isDBConnected()) {
-      const user = mockStore.users.find(u => u._id === decoded.id);
+      const user = mockStore.users.find(u => u._id === decoded.id || (decoded.email && u.email.toLowerCase() === decoded.email.toLowerCase()));
       if (!user) return res.status(404).json({ success: false, message: 'User not found' });
       return res.json({ success: true, data: mockStore.sanitizeUser(user, true) });
     }

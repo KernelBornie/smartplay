@@ -61,7 +61,7 @@ export default defineConfig({
         navigateFallbackDenylist: [
           /^\/api\//,
           /^\/auth\//,
-          /^\/admin\/(dashboard|songs|users|stats|activity-logs|settings|public-settings|approve-song|approve-all-pending|reject-song|promote-me)/,
+          /^\/admin\/(dashboard|songs|users|stats|activity-logs|settings|public-settings|approve-song|approve-songs|approve-all-pending|reject-song|reject-songs|promote-me)/,
           /^\/uploads\//,
           /^\/assets\/aistudio\//
         ],

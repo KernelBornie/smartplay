@@ -534,8 +534,77 @@ function ensureOwnerSeeded() {
   }
 }
 
+const MP3_BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+
+function extractAudioMeta(filePath, durationHint = 0) {
+  const result = { fileSize: 0, bitRate: 0 };
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return result;
+    const stat = fs.statSync(filePath);
+    result.fileSize = stat.size || 0;
+    const fd = fs.openSync(filePath, 'r');
+    const maxRead = Math.min(stat.size, 65536);
+    const buf = Buffer.alloc(maxRead);
+    fs.readSync(fd, buf, 0, maxRead, 0);
+    fs.closeSync(fd);
+
+    if (maxRead >= 32 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
+      const byteRate = buf.readUInt32LE(28);
+      if (byteRate > 0) result.bitRate = Math.round((byteRate * 8) / 1000);
+    } else {
+      let offset = 0;
+      if (maxRead >= 10 && buf.toString('ascii', 0, 3) === 'ID3') {
+        const tagSize =
+          ((buf[6] & 0x7f) << 21) |
+          ((buf[7] & 0x7f) << 14) |
+          ((buf[8] & 0x7f) << 7) |
+          (buf[9] & 0x7f);
+        offset = Math.min(maxRead - 4, 10 + tagSize);
+      }
+      for (let i = Math.max(0, offset); i < maxRead - 3; i++) {
+        if (buf[i] === 0xff && (buf[i + 1] & 0xe0) === 0xe0) {
+          const versionBits = (buf[i + 1] >> 3) & 0x03;
+          const layerBits = (buf[i + 1] >> 1) & 0x03;
+          const bitrateIdx = (buf[i + 2] >> 4) & 0x0f;
+          if (versionBits === 3 && layerBits === 1 && MP3_BITRATES_V1_L3[bitrateIdx]) {
+            result.bitRate = MP3_BITRATES_V1_L3[bitrateIdx];
+            break;
+          }
+        }
+      }
+    }
+    if (!result.bitRate && result.fileSize > 0 && durationHint > 0) {
+      result.bitRate = Math.round((result.fileSize * 8) / durationHint / 1000);
+    }
+  } catch {}
+  return result;
+}
+
+function enrichSongsAudioMeta() {
+  let changed = false;
+  songs.forEach((s) => {
+    if ((!s.fileSize || !s.bitRate) && s.fileUrl) {
+      const rel = s.fileUrl.replace(/^\//, '');
+      const candidate = path.resolve(__dirname, '..', rel);
+      const meta = extractAudioMeta(candidate, s.duration || 0);
+      if (meta.fileSize && !s.fileSize) {
+        s.fileSize = meta.fileSize;
+        changed = true;
+      }
+      if (meta.bitRate && !s.bitRate) {
+        s.bitRate = meta.bitRate;
+        changed = true;
+      }
+    }
+  });
+  return changed;
+}
+
 loadPersistedStore();
 ensureOwnerSeeded();
+if (enrichSongsAudioMeta()) {
+  saveStore();
+}
 
 module.exports = {
   genId,
@@ -550,5 +619,6 @@ module.exports = {
   saveStore,
   findSongById,
   getDemoAudioBuffer,
+  extractAudioMeta,
   sanitizeUser
 };

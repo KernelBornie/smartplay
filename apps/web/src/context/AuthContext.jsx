@@ -136,7 +136,9 @@ export function AuthProvider({ children }) {
       id: nextUser.id || nextUser._id || user?.id,
       username: nextUser.username ?? user?.username,
       email: nextUser.email ?? user?.email,
-      role: nextUser.role ?? user?.role
+      role: nextUser.role ?? user?.role,
+      isOwner: nextUser.isOwner ?? user?.isOwner,
+      profilePicture: nextUser.profilePicture ?? user?.profilePicture
     };
     saveStoredSession(null, merged);
     setUser(merged);

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { resolveAssetUrl } from '../config';
+import { ProfilePictureDialog } from '../components/AdminPanels';
 
 export default function Profile() {
   const { user, updateSessionUser } = useAuth();
@@ -10,6 +11,7 @@ export default function Profile() {
   const [form, setForm] = useState({});
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [showPicDialog, setShowPicDialog] = useState(false);
 
   useEffect(() => {
     if (!user) {
@@ -52,6 +54,7 @@ export default function Profile() {
       const res = await api.post('/auth/profile/picture', formData);
       setProfile(res.data.data);
       setForm(res.data.data);
+      updateSessionUser(res.data.data);
       setNotice('Profile photo updated!');
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Could not update picture');
@@ -94,15 +97,73 @@ export default function Profile() {
       )}
 
       <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-        {profile.profilePicture ? (
-          <img src={resolveAssetUrl(profile.profilePicture)} alt="Profile" style={{ width: '100px', height: '100px', borderRadius: '50%', objectFit: 'cover' }} />
-        ) : (
-          <div style={{ width: '100px', height: '100px', borderRadius: '50%', background: '#333', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '36px' }}>
-            {profile.username?.[0]?.toUpperCase()}
-          </div>
-        )}
-        <input type="file" accept="image/*" onChange={handlePictureUpload} style={{ marginTop: '10px', color: '#fff' }} />
+        <button
+          type="button"
+          onClick={() => setShowPicDialog(true)}
+          aria-label="Expand profile picture"
+          title="Click to expand profile picture"
+          style={{
+            background: 'none',
+            border: 'none',
+            padding: 0,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '6px',
+            color: '#999'
+          }}
+        >
+          {profile.profilePicture ? (
+            <img
+              src={resolveAssetUrl(profile.profilePicture)}
+              alt="Profile"
+              style={{
+                width: '104px',
+                height: '104px',
+                borderRadius: '50%',
+                objectFit: 'cover',
+                border: '2px solid #1db95488',
+                boxShadow: '0 4px 18px rgba(0,0,0,0.45)'
+              }}
+            />
+          ) : (
+            <div
+              style={{
+                width: '104px',
+                height: '104px',
+                borderRadius: '50%',
+                background: '#333',
+                border: '2px solid #1db95466',
+                margin: '0 auto',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '36px',
+                color: '#fff',
+                fontWeight: 'bold'
+              }}
+            >
+              {profile.username?.[0]?.toUpperCase()}
+            </div>
+          )}
+          <span style={{ fontSize: '12px', color: '#1db954' }}>🔍 Click to expand</span>
+        </button>
+        <div style={{ marginTop: '10px' }}>
+          <input type="file" accept="image/*" onChange={handlePictureUpload} style={{ color: '#fff' }} />
+        </div>
       </div>
+
+      <ProfilePictureDialog
+        open={showPicDialog}
+        onClose={() => setShowPicDialog(false)}
+        imageUrl={profile.profilePicture ? resolveAssetUrl(profile.profilePicture) : ''}
+        username={profile.username}
+        email={profile.email}
+        role={profile.role}
+        isOwner={Boolean(profile.isOwner || user?.isOwner || (profile.email || user?.email || '').toLowerCase() === 'bornfacek135@gmail.com')}
+        onUploadNew={handlePictureUpload}
+      />
 
       {editing ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -112,18 +173,29 @@ export default function Profile() {
           <input value={form.website || ''} onChange={e => setForm({...form, website: e.target.value})} placeholder="Website" style={{ padding: '10px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '6px' }} />
           <button onClick={handleSave} style={{ padding: '12px', background: '#1db954', color: '#000', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>Save</button>
         </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <p><strong>Username:</strong> {profile.username}</p>
-          <p><strong>Email:</strong> {profile.email}</p>
-          <p><strong>Role:</strong> {profile.role}</p>
-          <p><strong>Plan:</strong> {profile.plan?.name || 'Free'}</p>
-          {profile.plan?.name === 'premium' && profile.planExpiresAt && <p><strong>Expires:</strong> {new Date(profile.planExpiresAt).toLocaleDateString()}</p>}
-          <p><strong>DOB:</strong> {profile.dateOfBirth ? new Date(profile.dateOfBirth).toLocaleDateString() : 'Not set'}</p>
-          <p><strong>Bio:</strong> {profile.bio || 'No bio'}</p>
-          <button onClick={() => setEditing(true)} style={{ padding: '10px', background: '#333', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Edit Profile</button>
-        </div>
-      )}
+      ) : (() => {
+        const isOwner = Boolean(profile.isOwner || user?.isOwner || (profile.email || user?.email || '').toLowerCase() === 'bornfacek135@gmail.com');
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <p><strong>Username:</strong> {profile.username}</p>
+            <p><strong>Email:</strong> {profile.email}</p>
+            <p style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <strong>Role:</strong>
+              <span>{isOwner ? 'Platform Owner / Admin' : profile.role}</span>
+              {isOwner && (
+                <span style={{ padding: '2px 8px', borderRadius: '8px', fontSize: '11px', fontWeight: 'bold', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
+                  👑 Platform Owner / Admin
+                </span>
+              )}
+            </p>
+            <p><strong>Plan:</strong> {profile.plan?.name || 'Free'}</p>
+            {profile.plan?.name === 'premium' && profile.planExpiresAt && <p><strong>Expires:</strong> {new Date(profile.planExpiresAt).toLocaleDateString()}</p>}
+            <p><strong>DOB:</strong> {profile.dateOfBirth ? new Date(profile.dateOfBirth).toLocaleDateString() : 'Not set'}</p>
+            <p><strong>Bio:</strong> {profile.bio || 'No bio'}</p>
+            <button onClick={() => setEditing(true)} style={{ padding: '10px', background: '#333', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Edit Profile</button>
+          </div>
+        );
+      })()}
 
       {(profile.plan?.name === 'free' || !profile.plan?.name) && (
         <div style={{ marginTop: '20px', padding: '15px', background: '#f39c1222', borderRadius: '8px' }}>

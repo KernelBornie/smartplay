@@ -13,7 +13,19 @@ export default function AddToPlaylistModal({ song, onClose }) {
 
   useEffect(() => {
     setPlaylists(getPlaylists());
-  }, [song]);
+    if (!song) return undefined;
+    const autoCloseTimer = window.setTimeout(() => {
+      onClose();
+    }, 60000);
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(autoCloseTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [song, onClose]);
 
   if (!song) return null;
 

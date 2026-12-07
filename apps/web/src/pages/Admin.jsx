@@ -12,7 +12,7 @@ import {
   getStoredToken,
   getSyncQueue
 } from '../services/offlineEngine';
-import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel } from '../components/AdminPanels';
+import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview } from '../components/AdminPanels';
 
 const GENRES = ['rock', 'pop', 'hip-hop', 'jazz', 'electronic', 'r&b', 'country', 'chill', 'coding', 'workout', 'worship', 'party', 'other'];
 
@@ -31,6 +31,7 @@ export default function Admin() {
   const [activeTab, setActiveTab] = useState('pending'); // 'songs' | 'pending' | 'approved' | 'rejected' | 'users' | 'activity' | 'settings' | 'analytics'
   const [songSearch, setSongSearch] = useState('');
   const [selectedSongIds, setSelectedSongIds] = useState([]);
+  const [hoveredSongId, setHoveredSongId] = useState(null);
   const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [editingSong, setEditingSong] = useState(null);
@@ -132,6 +133,14 @@ export default function Admin() {
       window.clearInterval(intervalId);
     };
   }, [user, loadAdminData]);
+
+  useEffect(() => {
+    if (!hoveredSongId) return undefined;
+    const autoHideTimer = window.setTimeout(() => {
+      setHoveredSongId(null);
+    }, 60000);
+    return () => window.clearTimeout(autoHideTimer);
+  }, [hoveredSongId]);
 
   const handleManualSync = async () => {
     setSyncingQueue(true);
@@ -409,7 +418,14 @@ export default function Admin() {
     <div style={{ color: '#fff', maxWidth: '1100px', margin: '0 auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '24px' }}>
         <div>
-          <h2 style={{ fontSize: '28px', marginBottom: '4px' }}>Admin Console</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '4px' }}>
+            <h2 style={{ fontSize: '28px', margin: 0 }}>Admin Console</h2>
+            {(user?.isOwner || user?.email?.toLowerCase() === 'bornfacek135@gmail.com') && (
+              <span style={{ padding: '4px 10px', borderRadius: '12px', fontSize: '12px', fontWeight: 'bold', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1255' }}>
+                👑 Platform Owner / Admin
+              </span>
+            )}
+          </div>
           <p style={{ color: '#888' }}>Approve uploaded tracks, manage users and songs, inspect activity logs, and configure app settings</p>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -713,12 +729,17 @@ export default function Admin() {
               const isPending = status === 'pending';
               const isSelected = isPending && selectedPendingIds.includes(song._id);
               const isOfflineQueued = String(song._id).startsWith('off_') || song.offlineCreated;
+              const isHovered = hoveredSongId === song._id;
               return (
                 <div
                   key={song._id}
+                  onMouseEnter={() => setHoveredSongId(song._id)}
+                  onMouseLeave={() => setHoveredSongId((cur) => (cur === song._id ? null : cur))}
                   style={{
+                    position: 'relative',
+                    zIndex: isHovered ? 30 : 1,
                     background: isSelected ? '#142018' : '#121212',
-                    border: isSelected ? '1px solid #1db95488' : '1px solid #222',
+                    border: isSelected ? '1px solid #1db95488' : isHovered ? '1px solid #3c3c3c' : '1px solid #222',
                     borderRadius: '12px',
                     padding: '14px 16px',
                     display: 'flex',
@@ -728,6 +749,7 @@ export default function Admin() {
                     gap: '12px'
                   }}
                 >
+                  <TrackMetadataPreview song={song} visible={isHovered} />
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     {isPending && (
                       <input
@@ -751,6 +773,24 @@ export default function Admin() {
                             Offline Queued
                           </span>
                         )}
+                        <button
+                          type="button"
+                          onFocus={() => setHoveredSongId(song._id)}
+                          onBlur={() => setHoveredSongId((cur) => (cur === song._id ? null : cur))}
+                          onClick={() => setHoveredSongId((cur) => (cur === song._id ? null : song._id))}
+                          aria-label={`Preview metadata for ${song.title}`}
+                          style={{
+                            fontSize: '11px',
+                            padding: '1px 7px',
+                            borderRadius: '10px',
+                            background: isHovered ? '#1db95422' : '#222',
+                            color: isHovered ? '#1db954' : '#999',
+                            border: isHovered ? '1px solid #1db95444' : '1px solid #333',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          ⓘ Info
+                        </button>
                       </div>
                       <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
                         {song.artistName || song.artist?.username || 'Unknown Artist'} · {song.genre || 'other'} ·{' '}

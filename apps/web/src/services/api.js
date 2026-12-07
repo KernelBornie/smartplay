@@ -42,10 +42,10 @@ api.interceptors.response.use(
     const isAuthAttempt = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
     const token = getStoredToken();
 
-    // Network unreachable, timeout, 5xx server/proxy error, or offline token -> serve seamlessly from local offline engine
+    // Network unreachable, timeout, 5xx server/proxy error, or offline token on non-auth routes -> serve from local offline engine
     if (
       error?.config &&
-      (!error?.response || status >= 500 || (status === 401 && token?.startsWith('offline.')))
+      (!error?.response || status >= 500 || (status === 401 && !isAuthAttempt && token?.startsWith('offline.')))
     ) {
       try {
         return await handleOfflineRequest(error.config);

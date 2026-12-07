@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Routes, Route, Link, Navigate } from 'react-router-dom';
+import { Routes, Route, Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { usePlayer } from './context/PlayerContext';
 import api from './services/api';
@@ -18,6 +18,44 @@ import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import Player from './components/Player';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAComponents';
+
+function BackBar() {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const handleBack = () => {
+    if (typeof window !== 'undefined' && window.history.length > 1 && location.key !== 'default') {
+      navigate(-1);
+    } else {
+      navigate(location.pathname === '/' ? '/library' : '/');
+    }
+  };
+
+  return (
+    <div style={{ marginBottom: '18px', display: 'flex', alignItems: 'center' }}>
+      <button
+        type="button"
+        onClick={handleBack}
+        aria-label="Go back"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px',
+          padding: '7px 14px',
+          background: '#181818',
+          color: '#e5e5e5',
+          border: '1px solid #2d2d2d',
+          borderRadius: '8px',
+          fontSize: '13px',
+          fontWeight: '600',
+          cursor: 'pointer'
+        }}
+      >
+        ← Back
+      </button>
+    </div>
+  );
+}
 
 export default function App() {
   const { user, logout } = useAuth();
@@ -83,8 +121,15 @@ export default function App() {
       )}
 
       <nav style={{
+        position: 'sticky',
+        top: 0,
+        zIndex: 1000,
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        padding: '16px 32px', background: '#111', borderBottom: '1px solid #222',
+        padding: '16px 32px',
+        background: 'rgba(17, 17, 17, 0.96)',
+        backdropFilter: 'blur(10px)',
+        WebkitBackdropFilter: 'blur(10px)',
+        borderBottom: '1px solid #222',
         flexWrap: 'wrap', gap: '12px'
       }}>
         <Link to="/" style={{ fontSize: '24px', fontWeight: 'bold', color: '#1db954' }}>
@@ -94,19 +139,38 @@ export default function App() {
           <Link to="/library">Library</Link>
           <Link to="/playlists">Playlists</Link>
           <PWAInstallButton />
-          {user && (
-            <>
-              <Link to="/dashboard">Dashboard</Link>
-              {user.role === 'admin' && <Link to="/admin" style={{ color: '#f39c12', fontWeight: 'bold' }}>Admin</Link>}
-              <Link to="/profile">Profile</Link>
-              <Link to="/upload">Upload</Link>
-              <span style={{ color: '#888' }}>{user.email}</span>
-              <button onClick={logout} style={{
-                padding: '8px 16px', background: '#e74c3c', color: '#fff',
-                border: 'none', borderRadius: '6px', cursor: 'pointer'
-              }}>Logout</button>
-            </>
-          )}
+          {user && (() => {
+            const isOwner = Boolean(user.isOwner || user.email?.toLowerCase() === 'bornfacek135@gmail.com');
+            const displayName = user.username || user.name || user.email?.split('@')[0] || 'User';
+            return (
+              <>
+                <Link to="/dashboard">Dashboard</Link>
+                {user.role === 'admin' && <Link to="/admin" style={{ color: '#f39c12', fontWeight: 'bold' }}>Admin</Link>}
+                <Link to="/profile">Profile</Link>
+                <Link to="/upload">Upload</Link>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ color: '#e5e5e5', fontWeight: '600' }}>{displayName}</span>
+                  {isOwner && (
+                    <span style={{
+                      padding: '2px 8px',
+                      borderRadius: '10px',
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      background: '#f39c1222',
+                      color: '#f39c12',
+                      border: '1px solid #f39c1255'
+                    }}>
+                      👑 Platform Owner / Admin
+                    </span>
+                  )}
+                </span>
+                <button onClick={logout} style={{
+                  padding: '8px 16px', background: '#e74c3c', color: '#fff',
+                  border: 'none', borderRadius: '6px', cursor: 'pointer'
+                }}>Logout</button>
+              </>
+            );
+          })()}
           {!user && (
             <>
               <Link to="/login">Login</Link>
@@ -119,7 +183,8 @@ export default function App() {
         </div>
       </nav>
 
-      <main style={{ flex: 1, padding: '32px' }}>
+      <main style={{ flex: 1, padding: '24px 32px 32px' }}>
+        <BackBar />
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/login" element={<Login />} />

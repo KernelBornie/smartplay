@@ -404,6 +404,10 @@ router.post('/upload', (req, res, next) => {
     const coverFile = req.files['cover'] ? req.files['cover'][0] : null;
     const coverImage = coverFile ? `/uploads/covers/${coverFile.filename}` : (req.body.coverUrl || '');
     const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';
+    const durationVal = Number(req.body.duration) || 0;
+    const extracted = mockStore.extractAudioMeta(audioFile.path, durationVal);
+    const fileSizeVal = audioFile.size || extracted.fileSize || 0;
+    const bitRateVal = Number(req.body.bitRate) || extracted.bitRate || (durationVal > 0 && fileSizeVal > 0 ? Math.round((fileSizeVal * 8) / durationVal / 1000) : 0);
 
     if (!isDBConnected()) {
       const dbUser = mockStore.users.find(
@@ -428,7 +432,9 @@ router.post('/upload', (req, res, next) => {
         revenue: 0,
         price: 0.99,
         streamPrice: Number(settings.streamRate ?? 0.004),
-        duration: req.body.duration || 0,
+        duration: durationVal,
+        fileSize: fileSizeVal,
+        bitRate: bitRateVal,
         createdAt: new Date()
       };
       mockStore.songs.push(song);
@@ -464,7 +470,9 @@ router.post('/upload', (req, res, next) => {
       coverImage,
       status: initialStatus,
       streamPrice: Number(settings.streamRate ?? 0.004),
-      duration: req.body.duration || 0
+      duration: durationVal,
+      fileSize: fileSizeVal,
+      bitRate: bitRateVal
     });
 
     await ActivityLog.create({

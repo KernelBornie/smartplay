@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { usePlayer } from '../context/PlayerContext';
 import { downloadSongFile } from '../services/offlineStore';
@@ -40,6 +40,14 @@ export default function Player() {
 
   const [downloading, setDownloading] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+
+  useEffect(() => {
+    if (!showQueue) return undefined;
+    const autoCloseTimer = window.setTimeout(() => {
+      setShowQueue(false);
+    }, 60000);
+    return () => window.clearTimeout(autoCloseTimer);
+  }, [showQueue]);
 
   if (!currentTrack) return null;
 
