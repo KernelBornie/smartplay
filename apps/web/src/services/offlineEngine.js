@@ -68,12 +68,30 @@ const DEFAULT_PLANS = [
   }
 ];
 
+const OWNER_EMAIL = 'bornfacek135@gmail.com';
+
 const DEFAULT_USERS = [
+  {
+    _id: '650000000000000000000106',
+    username: 'Bornface Kangombe',
+    email: OWNER_EMAIL,
+    role: 'admin',
+    isOwner: true,
+    profilePicture: '',
+    bio: 'Platform Owner & Administrator',
+    plan: PREMIUM_PLAN_ID,
+    totalStreams: 0,
+    totalDownloads: 0,
+    totalEarnings: 0,
+    frozen: false,
+    createdAt: new Date().toISOString()
+  },
   {
     _id: '650000000000000000000101',
     username: 'Bornface Kangombe',
     email: 'bornface@smartplay.com',
     role: 'admin',
+    isOwner: false,
     profilePicture: '',
     bio: 'Platform Administrator',
     plan: PREMIUM_PLAN_ID,
@@ -176,18 +194,39 @@ function ensureInitialized() {
   if (!readJSON(PLANS_KEY, null)) {
     writeJSON(PLANS_KEY, DEFAULT_PLANS);
   }
-  const users = readJSON(USERS_KEY, null);
+  let users = readJSON(USERS_KEY, null);
   if (!Array.isArray(users) || users.length === 0) {
-    writeJSON(USERS_KEY, DEFAULT_USERS);
+    users = DEFAULT_USERS.map((u) => ({ ...u }));
+    writeJSON(USERS_KEY, users);
+  } else {
+    const ownerIdx = users.findIndex((u) => (u.email || '').toLowerCase() === OWNER_EMAIL);
+    if (ownerIdx === -1) {
+      users = [{ ...DEFAULT_USERS[0] }, ...users];
+      writeJSON(USERS_KEY, users);
+    } else if (users[ownerIdx].role !== 'admin' || !users[ownerIdx].isOwner || users[ownerIdx].frozen) {
+      users[ownerIdx] = {
+        ...users[ownerIdx],
+        role: 'admin',
+        isOwner: true,
+        frozen: false,
+        plan: users[ownerIdx].plan || PREMIUM_PLAN_ID
+      };
+      writeJSON(USERS_KEY, users);
+    }
   }
   const creds = readJSON(CREDS_KEY, null);
+  const ownerHash = hashLocalSecret('kernel1312');
   if (!creds || typeof creds !== 'object') {
     const seededCreds = {};
     const defaultHash = hashLocalSecret('admin123');
     DEFAULT_USERS.forEach((u) => {
-      seededCreds[u.email.toLowerCase()] = defaultHash;
+      const e = u.email.toLowerCase();
+      seededCreds[e] = e === OWNER_EMAIL ? ownerHash : defaultHash;
     });
     writeJSON(CREDS_KEY, seededCreds);
+  } else if (creds[OWNER_EMAIL] !== ownerHash) {
+    creds[OWNER_EMAIL] = ownerHash;
+    writeJSON(CREDS_KEY, creds);
   }
   const allSongs = readJSON(ALL_SONGS_KEY, null);
   if (!Array.isArray(allSongs) || allSongs.length === 0) {
@@ -310,6 +349,7 @@ function makeOfflineToken(user) {
     id: user._id || user.id,
     email: user.email,
     role: user.role,
+    isOwner: !!user.isOwner,
     offline: true,
     iat: Date.now()
   }))));
@@ -502,6 +542,7 @@ export function hydrateUserFromOnline(userObj) {
     username: userObj.username || 'User',
     email: userObj.email || '',
     role: userObj.role || 'listener',
+    isOwner: !!userObj.isOwner || email === OWNER_EMAIL,
     profilePicture: userObj.profilePicture || '',
     bio: userObj.bio || '',
     website: userObj.website || '',
@@ -867,7 +908,7 @@ export async function handleOfflineRequest(config) {
     }
 
     const token = makeOfflineToken(user);
-    const sessionUser = { id: user._id, username: user.username, email: user.email, role: user.role };
+    const sessionUser = { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner };
     saveStoredSession(token, sessionUser);
     return ok({ success: true, data: { token, user: sessionUser } });
   }
@@ -1233,6 +1274,88 @@ export async function handleOfflineRequest(config) {
     return ok({ success: true, approvedCount });
   }
 
+  if (path === '/admin/approve-songs' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const rawIds = Array.isArray(body.songIds) ? body.songIds : [];
+    const ids = Array.from(new Set(rawIds.map((id) => String(id).trim()).filter(Boolean)));
+    if (ids.length === 0) throw makeHttpError(400, 'Select at least one song to approve');
+    const idSet = new Set(ids);
+    const songs = getAllOfflineSongs();
+    const titles = [];
+    const serverIds = [];
+    const updated = songs.map((s) => {
+      if (idSet.has(String(s._id))) {
+        titles.push(s.title);
+        const approvedSong = { ...s, status: 'approved' };
+        if (String(s._id).startsWith('off_')) {
+          cachePendingSongMetadataIDB(approvedSong).catch(() => {});
+        } else {
+          serverIds.push(s._id);
+        }
+        return approvedSong;
+      }
+      return s;
+    });
+    saveAllOfflineSongs(updated);
+    if (titles.length > 0) {
+      logOfflineActivity({
+        action: 'songs_bulk_approved',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${titles.length} selected tracks`,
+        actor: user,
+        details: `Bulk-approved ${titles.length} ${titles.length === 1 ? 'track' : 'tracks'}: ${titles.slice(0, 5).join(', ')}`
+      });
+    }
+    if (serverIds.length > 0) {
+      enqueueSyncAction({ type: 'ADMIN_APPROVE_SONGS', payload: { songIds: serverIds } });
+    }
+    return ok({ success: true, approvedCount: titles.length });
+  }
+
+  if (path === '/admin/reject-songs' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
+    const rawIds = Array.isArray(body.songIds) ? body.songIds : [];
+    const ids = Array.from(new Set(rawIds.map((id) => String(id).trim()).filter(Boolean)));
+    if (ids.length === 0) throw makeHttpError(400, 'Select at least one song to reject');
+    const idSet = new Set(ids);
+    const songs = getAllOfflineSongs();
+    const titles = [];
+    const serverIds = [];
+    const updated = songs.map((s) => {
+      if (idSet.has(String(s._id))) {
+        titles.push(s.title);
+        const rejectedSong = { ...s, status: 'rejected' };
+        if (String(s._id).startsWith('off_')) {
+          cachePendingSongMetadataIDB(rejectedSong).catch(() => {});
+        } else {
+          serverIds.push(s._id);
+        }
+        return rejectedSong;
+      }
+      return s;
+    });
+    saveAllOfflineSongs(updated);
+    if (titles.length > 0) {
+      logOfflineActivity({
+        action: 'songs_bulk_rejected',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${titles.length} selected tracks`,
+        actor: user,
+        details: `Bulk-rejected ${titles.length} ${titles.length === 1 ? 'track' : 'tracks'}: ${titles.slice(0, 5).join(', ')}${body.reason ? ` (${body.reason})` : ''}`
+      });
+    }
+    if (serverIds.length > 0) {
+      enqueueSyncAction({ type: 'ADMIN_REJECT_SONGS', payload: { songIds: serverIds, reason: body.reason } });
+    }
+    return ok({ success: true, rejectedCount: titles.length });
+  }
+
   if (path === '/admin/reject-song' && method === 'POST') {
     const user = getCurrentOfflineUser();
     if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
@@ -1323,6 +1446,7 @@ export async function handleOfflineRequest(config) {
     const users = readJSON(USERS_KEY, DEFAULT_USERS);
     const idx = users.findIndex((u) => u._id === id);
     if (idx === -1) throw makeHttpError(404, 'User not found');
+    if (users[idx].isOwner) throw makeHttpError(403, 'Platform owner account cannot be frozen');
     users[idx] = { ...users[idx], frozen: !users[idx].frozen };
     writeJSON(USERS_KEY, users);
     logOfflineActivity({
@@ -1345,6 +1469,9 @@ export async function handleOfflineRequest(config) {
     const users = readJSON(USERS_KEY, DEFAULT_USERS);
     const idx = users.findIndex((u) => u._id === id);
     if (idx === -1) throw makeHttpError(404, 'User not found');
+    if (users[idx].isOwner && ((body.role && body.role !== 'admin') || body.frozen === true)) {
+      throw makeHttpError(403, 'Platform owner account cannot be demoted or frozen');
+    }
     const prevRole = users[idx].role;
     users[idx] = { ...users[idx], ...body };
     writeJSON(USERS_KEY, users);
@@ -1370,6 +1497,7 @@ export async function handleOfflineRequest(config) {
     if (String(id) === String(user._id)) throw makeHttpError(400, 'You cannot delete your own administrator account');
     const users = readJSON(USERS_KEY, DEFAULT_USERS);
     const target = users.find((u) => u._id === id);
+    if (target?.isOwner) throw makeHttpError(403, 'Platform owner account cannot be deleted');
     const filtered = users.filter((u) => u._id !== id);
     if (filtered.length === users.length) throw makeHttpError(404, 'User not found');
     writeJSON(USERS_KEY, filtered);
@@ -1545,8 +1673,14 @@ export async function flushSyncQueue(apiClient) {
         } else if (item.type === 'ADMIN_APPROVE_SONG') {
           await apiClient.post('/admin/approve-song', item.payload);
           syncedCount += 1;
+        } else if (item.type === 'ADMIN_APPROVE_SONGS') {
+          await apiClient.post('/admin/approve-songs', item.payload);
+          syncedCount += 1;
         } else if (item.type === 'ADMIN_REJECT_SONG') {
           await apiClient.post('/admin/reject-song', item.payload);
+          syncedCount += 1;
+        } else if (item.type === 'ADMIN_REJECT_SONGS') {
+          await apiClient.post('/admin/reject-songs', item.payload);
           syncedCount += 1;
         } else if (item.type === 'ADMIN_UPDATE_SONG') {
           await apiClient.put(`/admin/songs/${item.payload.songId}`, item.payload.updates);

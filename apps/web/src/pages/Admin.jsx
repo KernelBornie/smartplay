@@ -30,6 +30,7 @@ export default function Admin() {
   const [notice, setNotice] = useState('');
   const [activeTab, setActiveTab] = useState('pending'); // 'songs' | 'pending' | 'approved' | 'rejected' | 'users' | 'activity' | 'settings' | 'analytics'
   const [songSearch, setSongSearch] = useState('');
+  const [selectedSongIds, setSelectedSongIds] = useState([]);
   const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [editingSong, setEditingSong] = useState(null);
@@ -209,10 +210,46 @@ export default function Admin() {
           await api.post('/admin/approve-song', { songId: s._id });
         }
       }
+      setSelectedSongIds([]);
       setNotice(`Approved ${pending.length} pending ${pending.length === 1 ? 'song' : 'songs'}!`);
       await loadAdminData();
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Failed to approve pending songs');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const toggleSongSelection = (songId) => {
+    setSelectedSongIds((prev) =>
+      prev.includes(songId) ? prev.filter((id) => id !== songId) : [...prev, songId]
+    );
+  };
+
+  const handleBulkSelectedAction = async (action, targetIds) => {
+    if (!Array.isArray(targetIds) || targetIds.length === 0) return;
+    setBusyId(action === 'approve' ? 'BULK_APPROVE' : 'BULK_REJECT');
+    setError('');
+    setNotice('');
+    try {
+      const serverIds = targetIds.filter((id) => !String(id).startsWith('off_'));
+      const offIds = targetIds.filter((id) => String(id).startsWith('off_'));
+      const endpoint = action === 'approve' ? '/admin/approve-songs' : '/admin/reject-songs';
+      if (serverIds.length > 0) {
+        await api.post(endpoint, { songIds: serverIds });
+      }
+      if (offIds.length > 0) {
+        await handleOfflineRequest({ method: 'post', url: endpoint, data: { songIds: offIds } });
+      }
+      setSelectedSongIds([]);
+      setNotice(
+        action === 'approve'
+          ? `Approved ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'} and published!`
+          : `Rejected ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'}.`
+      );
+      await loadAdminData();
+    } catch (err) {
+      setError(err.response?.data?.error?.message || `Failed to ${action} selected songs`);
     } finally {
       setBusyId(null);
     }
@@ -349,6 +386,24 @@ export default function Admin() {
         (s.album || '').toLowerCase().includes(qSong)
       )
     : baseSongs;
+
+  const pendingIdSet = new Set(pendingSongs.map((s) => s._id));
+  const selectedPendingIds = selectedSongIds.filter((id) => pendingIdSet.has(id));
+  const visiblePendingSongs = displayedSongs.filter((s) => s.status === 'pending');
+  const visiblePendingIds = visiblePendingSongs.map((s) => s._id);
+  const selectedVisibleCount = visiblePendingIds.filter((id) => selectedPendingIds.includes(id)).length;
+  const allVisiblePendingSelected = visiblePendingIds.length > 0 && selectedVisibleCount === visiblePendingIds.length;
+  const someVisiblePendingSelected = selectedVisibleCount > 0 && selectedVisibleCount < visiblePendingIds.length;
+  const bulkBusy = busyId === 'ALL' || busyId === 'BULK_APPROVE' || busyId === 'BULK_REJECT';
+
+  const toggleSelectAllVisiblePending = () => {
+    if (allVisiblePendingSelected) {
+      const visibleSet = new Set(visiblePendingIds);
+      setSelectedSongIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedSongIds((prev) => Array.from(new Set([...prev.filter((id) => pendingIdSet.has(id)), ...visiblePendingIds])));
+    }
+  };
 
   return (
     <div style={{ color: '#fff', maxWidth: '1100px', margin: '0 auto' }}>
@@ -554,6 +609,94 @@ export default function Admin() {
             </form>
           )}
 
+          {visiblePendingSongs.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                background: '#141414',
+                border: selectedPendingIds.length > 0 ? '1px solid #1db95466' : '1px solid #262626',
+                borderRadius: '10px',
+                padding: '10px 14px'
+              }}
+            >
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', color: '#e5e5e5' }}>
+                <input
+                  type="checkbox"
+                  checked={allVisiblePendingSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = someVisiblePendingSelected;
+                  }}
+                  onChange={toggleSelectAllVisiblePending}
+                  style={{ width: '16px', height: '16px', accentColor: '#1db954', cursor: 'pointer' }}
+                />
+                <span>Select All Pending ({visiblePendingSongs.length})</span>
+                {selectedPendingIds.length > 0 && (
+                  <span style={{ fontSize: '12px', color: '#1db954', fontWeight: 'bold' }}>
+                    · {selectedPendingIds.length} selected
+                  </span>
+                )}
+              </label>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => handleBulkSelectedAction('approve', selectedPendingIds)}
+                  disabled={selectedPendingIds.length === 0 || bulkBusy}
+                  style={{
+                    padding: '7px 14px',
+                    background: selectedPendingIds.length > 0 ? '#1db954' : '#222',
+                    color: selectedPendingIds.length > 0 ? '#000' : '#666',
+                    border: 'none',
+                    borderRadius: '8px',
+                    fontWeight: 'bold',
+                    fontSize: '12px',
+                    cursor: selectedPendingIds.length > 0 && !bulkBusy ? 'pointer' : 'not-allowed'
+                  }}
+                >
+                  {busyId === 'BULK_APPROVE' ? 'Approving...' : `✓ Approve Selected (${selectedPendingIds.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBulkSelectedAction('reject', selectedPendingIds)}
+                  disabled={selectedPendingIds.length === 0 || bulkBusy}
+                  style={{
+                    padding: '7px 14px',
+                    background: selectedPendingIds.length > 0 ? '#e74c3c22' : '#222',
+                    color: selectedPendingIds.length > 0 ? '#e74c3c' : '#666',
+                    border: selectedPendingIds.length > 0 ? '1px solid #e74c3c55' : '1px solid #333',
+                    borderRadius: '8px',
+                    fontWeight: 'bold',
+                    fontSize: '12px',
+                    cursor: selectedPendingIds.length > 0 && !bulkBusy ? 'pointer' : 'not-allowed'
+                  }}
+                >
+                  {busyId === 'BULK_REJECT' ? 'Rejecting...' : `✕ Reject Selected (${selectedPendingIds.length})`}
+                </button>
+                {selectedPendingIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSongIds([])}
+                    disabled={bulkBusy}
+                    style={{
+                      padding: '7px 10px',
+                      background: '#222',
+                      color: '#bbb',
+                      border: '1px solid #333',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {displayedSongs.length === 0 ? (
             <div style={{ background: '#121212', padding: '24px', borderRadius: '12px', color: '#888', textAlign: 'center' }}>
               {activeTab === 'pending'
@@ -567,13 +710,15 @@ export default function Admin() {
           ) : (
             displayedSongs.map((song) => {
               const status = song.status || 'approved';
+              const isPending = status === 'pending';
+              const isSelected = isPending && selectedPendingIds.includes(song._id);
               const isOfflineQueued = String(song._id).startsWith('off_') || song.offlineCreated;
               return (
                 <div
                   key={song._id}
                   style={{
-                    background: '#121212',
-                    border: '1px solid #222',
+                    background: isSelected ? '#142018' : '#121212',
+                    border: isSelected ? '1px solid #1db95488' : '1px solid #222',
                     borderRadius: '12px',
                     padding: '14px 16px',
                     display: 'flex',
@@ -584,6 +729,15 @@ export default function Admin() {
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    {isPending && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${song.title}`}
+                        checked={isSelected}
+                        onChange={() => toggleSongSelection(song._id)}
+                        style={{ width: '17px', height: '17px', accentColor: '#1db954', cursor: 'pointer', flexShrink: 0 }}
+                      />
+                    )}
                     {song.coverImage ? (
                       <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '42px', height: '42px', borderRadius: '6px', objectFit: 'cover' }} />
                     ) : (
@@ -620,7 +774,7 @@ export default function Admin() {
                     {status !== 'approved' && (
                       <button
                         onClick={() => handleSongAction('approve', song._id)}
-                        disabled={busyId === song._id || busyId === 'ALL'}
+                        disabled={busyId === song._id || bulkBusy}
                         style={{ padding: '7px 12px', background: '#1db954', color: '#000', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '12px' }}
                       >
                         ✓ Approve
@@ -629,7 +783,7 @@ export default function Admin() {
                     {status !== 'rejected' && (
                       <button
                         onClick={() => handleSongAction('reject', song._id)}
-                        disabled={busyId === song._id || busyId === 'ALL'}
+                        disabled={busyId === song._id || bulkBusy}
                         style={{ padding: '7px 12px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244', borderRadius: '6px', cursor: 'pointer', fontSize: '12px' }}
                       >
                         ✕ Reject

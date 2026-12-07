@@ -8,9 +8,35 @@ const { connectDB, logger } = require('./packages/shared');
 const app = express();
 
 // Connect to MongoDB if configured (fails fast to in-memory store if offline)
-connectDB().catch(err => {
-  logger.warn('MongoDB unavailable — continuing with in-memory store', { error: err.message });
-});
+connectDB()
+  .then(async (connected) => {
+    if (!connected) return;
+    try {
+      const User = require('./database/models/User');
+      const ownerEmail = 'bornfacek135@gmail.com';
+      const existing = await User.findOne({ email: ownerEmail });
+      if (!existing) {
+        await User.create({
+          username: 'Bornface Kangombe',
+          email: ownerEmail,
+          password: 'kernel1312',
+          role: 'admin',
+          isOwner: true,
+          bio: 'Platform Owner & Administrator'
+        });
+      } else if (!existing.isOwner || existing.role !== 'admin') {
+        existing.role = 'admin';
+        existing.isOwner = true;
+        existing.frozen = false;
+        await existing.save();
+      }
+    } catch (seedErr) {
+      logger.warn('Owner seed skipped:', { error: seedErr.message });
+    }
+  })
+  .catch(err => {
+    logger.warn('MongoDB unavailable — continuing with in-memory store', { error: err.message });
+  });
 
 // Mount API Gateway (handles /auth, /admin, /api/*, /uploads, /health)
 const gatewayApp = require('./services/api-gateway/src/index');

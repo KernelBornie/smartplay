@@ -78,9 +78,9 @@ router.post('/register', async (req, res, next) => {
         details: `New ${user.role} account registered: ${user.username} (${user.email})`
       });
       mockStore.saveStore();
-      const token = jwt.sign({ id: user._id, email: user.email, role: user.role }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
+      const token = jwt.sign({ id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
       logger.info('User registered (in-memory)', { userId: user._id });
-      return res.status(201).json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role } } });
+      return res.status(201).json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner } } });
     }
 
     const existing = await User.findOne({ email });
@@ -97,9 +97,9 @@ router.post('/register', async (req, res, next) => {
       actorName: user.username,
       details: `New ${user.role} account registered: ${user.username} (${user.email})`
     }).catch(() => {});
-    const token = jwt.sign({ id: user._id, email: user.email, role: user.role }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
+    const token = jwt.sign({ id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
     logger.info('User registered', { userId: user._id });
-    res.status(201).json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role } } });
+    res.status(201).json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner } } });
   } catch (err) {
     next(err);
   }
@@ -119,18 +119,18 @@ router.post('/login', async (req, res, next) => {
       if (!user) return res.status(401).json({ success: false, error: { message: 'Invalid credentials' } });
       const isMatch = await bcrypt.compare(password, user.password);
       if (!isMatch) return res.status(401).json({ success: false, error: { message: 'Invalid credentials' } });
-      const token = jwt.sign({ id: user._id, email: user.email, role: user.role }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
+      const token = jwt.sign({ id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
       logger.info('User logged in (in-memory)', { userId: user._id });
-      return res.json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role } } });
+      return res.json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner } } });
     }
 
     const user = await User.findOne({ email });
     if (!user) return res.status(401).json({ success: false, error: { message: 'Invalid credentials' } });
     const isMatch = await user.comparePassword(password);
     if (!isMatch) return res.status(401).json({ success: false, error: { message: 'Invalid credentials' } });
-    const token = jwt.sign({ id: user._id, email: user.email, role: user.role }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
+    const token = jwt.sign({ id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '7d' });
     logger.info('User logged in', { userId: user._id });
-    res.json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role } } });
+    res.json({ success: true, data: { token, user: { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner } } });
   } catch (err) {
     next(err);
   }

@@ -282,6 +282,9 @@ router.put('/users/:id', adminAuth, async (req, res, next) => {
     if (!isDBConnected()) {
       const user = mockStore.users.find(u => u._id === req.params.id);
       if (!user) throw AppError.notFound('User not found');
+      if (user.isOwner && ((updates.role && updates.role !== 'admin') || updates.frozen === true)) {
+        throw AppError.forbidden('Platform owner account cannot be demoted or frozen');
+      }
       const prevRole = user.role;
       Object.assign(user, updates);
       await logAdminActivity({
@@ -300,6 +303,9 @@ router.put('/users/:id', adminAuth, async (req, res, next) => {
 
     const existing = await User.findById(req.params.id).select('-password');
     if (!existing) throw AppError.notFound('User not found');
+    if (existing.isOwner && ((updates.role && updates.role !== 'admin') || updates.frozen === true)) {
+      throw AppError.forbidden('Platform owner account cannot be demoted or frozen');
+    }
     const prevRole = existing.role;
     const user = await User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-password');
     await logAdminActivity({
@@ -325,6 +331,7 @@ router.post('/users/:id/freeze', adminAuth, async (req, res, next) => {
     if (!isDBConnected()) {
       const user = mockStore.users.find(u => u._id === req.params.id);
       if (!user) throw AppError.notFound('User not found');
+      if (user.isOwner) throw AppError.forbidden('Platform owner account cannot be frozen');
       user.frozen = !user.frozen;
       await logAdminActivity({
         action: user.frozen ? 'user_frozen' : 'user_unfrozen',
@@ -340,6 +347,7 @@ router.post('/users/:id/freeze', adminAuth, async (req, res, next) => {
 
     const user = await User.findById(req.params.id);
     if (!user) throw AppError.notFound('User not found');
+    if (user.isOwner) throw AppError.forbidden('Platform owner account cannot be frozen');
     user.frozen = !user.frozen;
     await user.save();
     await logAdminActivity({
@@ -366,6 +374,7 @@ router.delete('/users/:id', adminAuth, async (req, res, next) => {
     if (!isDBConnected()) {
       const idx = mockStore.users.findIndex(u => u._id === req.params.id);
       if (idx === -1) throw AppError.notFound('User not found');
+      if (mockStore.users[idx].isOwner) throw AppError.forbidden('Platform owner account cannot be deleted');
       const removed = mockStore.users[idx];
       mockStore.users.splice(idx, 1);
       await logAdminActivity({
@@ -379,6 +388,9 @@ router.delete('/users/:id', adminAuth, async (req, res, next) => {
       });
       return res.json({ success: true, message: 'User deleted', requestId: req.requestId });
     }
+    const existingTarget = await User.findById(req.params.id);
+    if (!existingTarget) throw AppError.notFound('User not found');
+    if (existingTarget.isOwner) throw AppError.forbidden('Platform owner account cannot be deleted');
     const removed = await User.findByIdAndDelete(req.params.id);
     if (!removed) throw AppError.notFound('User not found');
     await logAdminActivity({
@@ -519,6 +531,89 @@ router.post('/approve-all-pending', adminAuth, async (req, res, next) => {
     }
     logger.info('Approved all pending songs', { modifiedCount: count });
     res.json({ success: true, approvedCount: count, requestId: req.requestId });
+  } catch (err) { next(err); }
+});
+
+router.post('/approve-songs', adminAuth, async (req, res, next) => {
+  try {
+    const rawIds = Array.isArray(req.body?.songIds) ? req.body.songIds : [];
+    const ids = Array.from(new Set(rawIds.map(id => String(id).trim()).filter(Boolean)));
+    if (ids.length === 0) throw AppError.badRequest('Select at least one song to approve');
+
+    if (!isDBConnected()) {
+      const idSet = new Set(ids);
+      const targets = mockStore.songs.filter(s => idSet.has(String(s._id)));
+      targets.forEach(s => { s.status = 'approved'; });
+      if (targets.length > 0) {
+        await logAdminActivity({
+          action: 'songs_bulk_approved',
+          category: 'songs',
+          targetType: 'song',
+          targetId: 'bulk',
+          targetTitle: `${targets.length} selected tracks`,
+          actor: req.user,
+          details: `Bulk-approved ${targets.length} ${targets.length === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}`
+        });
+      }
+      return res.json({ success: true, approvedCount: targets.length, data: targets, requestId: req.requestId });
+    }
+
+    const targets = await Song.find({ _id: { $in: ids } });
+    await Song.updateMany({ _id: { $in: ids } }, { $set: { status: 'approved' } });
+    if (targets.length > 0) {
+      await logAdminActivity({
+        action: 'songs_bulk_approved',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${targets.length} selected tracks`,
+        actor: req.user,
+        details: `Bulk-approved ${targets.length} ${targets.length === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}`
+      });
+    }
+    res.json({ success: true, approvedCount: targets.length, requestId: req.requestId });
+  } catch (err) { next(err); }
+});
+
+router.post('/reject-songs', adminAuth, async (req, res, next) => {
+  try {
+    const rawIds = Array.isArray(req.body?.songIds) ? req.body.songIds : [];
+    const reason = req.body?.reason ? String(req.body.reason).trim() : '';
+    const ids = Array.from(new Set(rawIds.map(id => String(id).trim()).filter(Boolean)));
+    if (ids.length === 0) throw AppError.badRequest('Select at least one song to reject');
+
+    if (!isDBConnected()) {
+      const idSet = new Set(ids);
+      const targets = mockStore.songs.filter(s => idSet.has(String(s._id)));
+      targets.forEach(s => { s.status = 'rejected'; });
+      if (targets.length > 0) {
+        await logAdminActivity({
+          action: 'songs_bulk_rejected',
+          category: 'songs',
+          targetType: 'song',
+          targetId: 'bulk',
+          targetTitle: `${targets.length} selected tracks`,
+          actor: req.user,
+          details: `Bulk-rejected ${targets.length} ${targets.length === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}${reason ? ` (${reason})` : ''}`
+        });
+      }
+      return res.json({ success: true, rejectedCount: targets.length, data: targets, requestId: req.requestId });
+    }
+
+    const targets = await Song.find({ _id: { $in: ids } });
+    await Song.updateMany({ _id: { $in: ids } }, { $set: { status: 'rejected' } });
+    if (targets.length > 0) {
+      await logAdminActivity({
+        action: 'songs_bulk_rejected',
+        category: 'songs',
+        targetType: 'song',
+        targetId: 'bulk',
+        targetTitle: `${targets.length} selected tracks`,
+        actor: req.user,
+        details: `Bulk-rejected ${targets.length} ${targets.length === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}${reason ? ` (${reason})` : ''}`
+      });
+    }
+    res.json({ success: true, rejectedCount: targets.length, requestId: req.requestId });
   } catch (err) { next(err); }
 });
 

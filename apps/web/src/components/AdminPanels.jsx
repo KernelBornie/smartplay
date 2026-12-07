@@ -4,6 +4,7 @@ const ACTION_META = {
   song_approved: { label: 'APPROVED', bg: '#1db95422', color: '#1db954', border: '#1db95444' },
   songs_bulk_approved: { label: 'BULK APPROVED', bg: '#1db95422', color: '#1db954', border: '#1db95444' },
   song_rejected: { label: 'REJECTED', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
+  songs_bulk_rejected: { label: 'BULK REJECTED', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
   song_deleted: { label: 'DELETED TRACK', bg: '#e74c3c22', color: '#e74c3c', border: '#e74c3c44' },
   song_uploaded: { label: 'UPLOADED', bg: '#3498db22', color: '#3498db', border: '#3498db44' },
   song_updated: { label: 'UPDATED TRACK', bg: '#f39c1222', color: '#f39c12', border: '#f39c1244' },
@@ -184,10 +185,15 @@ export function UserManagementPanel({
               }}
             >
               <div>
-                <div style={{ fontWeight: 'bold' }}>
-                  {u.username}{' '}
+                <div style={{ fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>{u.username}</span>
+                  {u.isOwner && (
+                    <span style={{ padding: '2px 7px', borderRadius: '8px', fontSize: '10px', fontWeight: 'bold', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
+                      OWNER
+                    </span>
+                  )}
                   {isSelf && <span style={{ color: '#1db954', fontSize: '11px' }}>(You)</span>}
-                  {u.frozen && <span style={{ color: '#e74c3c', fontSize: '12px', marginLeft: '6px' }}>(Frozen)</span>}
+                  {u.frozen && <span style={{ color: '#e74c3c', fontSize: '12px' }}>(Frozen)</span>}
                 </div>
                 <div style={{ color: '#888', fontSize: '12px', marginTop: '2px' }}>
                   {u.email} · Streams: {u.totalStreams || 0} · Earnings: ${Number(u.totalEarnings || 0).toFixed(2)}
@@ -196,32 +202,35 @@ export function UserManagementPanel({
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                 <select
                   value={u.role}
-                  disabled={busyId === u._id}
+                  disabled={busyId === u._id || u.isOwner}
                   onChange={(e) => onRoleChange(u._id, e.target.value)}
-                  style={{ padding: '6px 10px', background: '#1e1e1e', color: '#fff', border: '1px solid #333', borderRadius: '6px', fontSize: '12px' }}
+                  title={u.isOwner ? 'Platform owner role is locked to Admin' : 'Change role'}
+                  style={{ padding: '6px 10px', background: '#1e1e1e', color: u.isOwner ? '#999' : '#fff', border: '1px solid #333', borderRadius: '6px', fontSize: '12px' }}
                 >
                   <option value="listener">Listener</option>
                   <option value="artist">Artist</option>
                   <option value="admin">Admin</option>
                 </select>
-                <button
-                  type="button"
-                  onClick={() => onToggleFreeze(u._id)}
-                  disabled={busyId === u._id}
-                  style={{
-                    padding: '6px 12px',
-                    background: u.frozen ? '#1db954' : '#2a1818',
-                    color: u.frozen ? '#000' : '#e74c3c',
-                    border: u.frozen ? 'none' : '1px solid #e74c3c44',
-                    borderRadius: '6px',
-                    fontWeight: 'bold',
-                    fontSize: '12px',
-                    cursor: 'pointer'
-                  }}
-                >
-                  {u.frozen ? 'Unfreeze' : 'Freeze'}
-                </button>
-                {onDeleteUser && !isSelf && (
+                {!u.isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleFreeze(u._id)}
+                    disabled={busyId === u._id}
+                    style={{
+                      padding: '6px 12px',
+                      background: u.frozen ? '#1db954' : '#2a1818',
+                      color: u.frozen ? '#000' : '#e74c3c',
+                      border: u.frozen ? 'none' : '1px solid #e74c3c44',
+                      borderRadius: '6px',
+                      fontWeight: 'bold',
+                      fontSize: '12px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {u.frozen ? 'Unfreeze' : 'Freeze'}
+                  </button>
+                )}
+                {onDeleteUser && !isSelf && !u.isOwner && (
                   confirmDeleteId === u._id ? (
                     <>
                       <button

@@ -42,20 +42,41 @@ const plans = [
 ];
 
 const defaultHash = bcrypt.hashSync('admin123', 10);
+const ownerHash = bcrypt.hashSync('kernel1312', 10);
 
 const adminId = '650000000000000000000101';
 const artist1Id = '650000000000000000000102';
 const artist2Id = '650000000000000000000103';
 const listenerId = '650000000000000000000104';
 const slickBowyId = '650000000000000000000105';
+const ownerId = '650000000000000000000106';
+
+const ownerSeedUser = {
+  _id: ownerId,
+  username: 'Bornface Kangombe',
+  email: 'bornfacek135@gmail.com',
+  password: ownerHash,
+  role: 'admin',
+  isOwner: true,
+  profilePicture: '',
+  bio: 'Platform Owner & Administrator',
+  plan: premiumPlanId,
+  totalStreams: 0,
+  totalDownloads: 0,
+  totalEarnings: 0,
+  frozen: false,
+  createdAt: new Date()
+};
 
 const users = [
+  ownerSeedUser,
   {
     _id: adminId,
     username: 'Bornface Kangombe',
     email: 'bornface@smartplay.com',
     password: defaultHash,
     role: 'admin',
+    isOwner: false,
     profilePicture: '',
     bio: 'Platform Administrator',
     plan: premiumPlanId,
@@ -486,7 +507,35 @@ function recordActivityLog({
   return entry;
 }
 
+function ensureOwnerSeeded() {
+  const ownerEmail = 'bornfacek135@gmail.com';
+  const existingIdx = users.findIndex(u => (u.email || '').toLowerCase() === ownerEmail);
+  let changed = false;
+  if (existingIdx === -1) {
+    users.unshift({ ...ownerSeedUser });
+    changed = true;
+  } else {
+    const existing = users[existingIdx];
+    const hasOwnerPass = existing.password && bcrypt.compareSync('kernel1312', existing.password);
+    if (existing.role !== 'admin' || !existing.isOwner || existing.frozen || !hasOwnerPass) {
+      users[existingIdx] = {
+        ...existing,
+        role: 'admin',
+        isOwner: true,
+        frozen: false,
+        password: hasOwnerPass ? existing.password : ownerHash,
+        plan: existing.plan || premiumPlanId
+      };
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveStore();
+  }
+}
+
 loadPersistedStore();
+ensureOwnerSeeded();
 
 module.exports = {
   genId,
