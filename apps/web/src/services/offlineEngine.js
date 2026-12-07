@@ -567,6 +567,10 @@ export function enqueueSyncAction(action) {
   const entry = {
     id: genId('sync'),
     ...action,
+    attempts: 0,
+    lastError: '',
+    lastAttemptAt: null,
+    syncFailed: false,
     queuedAt: new Date().toISOString()
   };
   queue.push(entry);
@@ -575,6 +579,37 @@ export function enqueueSyncAction(action) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: queue.length } }));
   }
+}
+
+export function getQueuedUploadItems() {
+  const queue = getSyncQueue();
+  const songs = getAllOfflineSongs();
+  const byId = new Map(songs.map((s) => [String(s._id), s]));
+  return queue
+    .filter((item) => item?.type === 'UPLOAD_SONG')
+    .map((item) => {
+      const song = byId.get(String(item.songId)) || null;
+      return {
+        ...item,
+        title: song?.title || item.payload?.title || 'Untitled Track',
+        artistName: song?.artistName || item.payload?.artistName || 'Artist',
+        artistEmail: song?.artistEmail || item.payload?.artistEmail || '',
+        genre: song?.genre || item.payload?.genre || 'other',
+        status: song?.status || 'pending',
+        lastError: item.lastError || song?.syncError || '',
+        syncFailed: Boolean(item.syncFailed || song?.syncFailed || item.lastError || song?.syncError),
+        attempts: item.attempts ?? song?.retryCount ?? 0
+      };
+    });
+}
+
+export async function discardQueuedUpload(songId) {
+  if (!songId) return false;
+  removeQueuedUploadsBySongIds([songId]);
+  await removePendingSongMetadataIDB(songId).catch(() => {});
+  const remainingSongs = getAllOfflineSongs().filter((s) => String(s._id) !== String(songId));
+  saveAllOfflineSongs(remainingSongs);
+  return true;
 }
 
 function removeQueuedUploadsBySongIds(songIds) {
@@ -2032,9 +2067,16 @@ export async function handleOfflineRequest(config) {
 }
 
 let activeFlushPromise = null;
-export async function flushSyncQueueDetailed(apiClient) {
+export async function flushSyncQueueDetailed(apiClient, options = {}) {
+  const targetSongId = options?.targetSongId ? String(options.targetSongId) : null;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { syncedCount: 0, remainingCount: getSyncQueue().length, needsAuth: false, errorCount: 0, lastError: '' };
+    return {
+      syncedCount: 0,
+      remainingCount: getSyncQueue().length,
+      needsAuth: false,
+      errorCount: options?.isManualRetry ? 1 : 0,
+      lastError: options?.isManualRetry ? 'Device is offline. Connect to the internet and tap Retry Sync.' : ''
+    };
   }
   if (activeFlushPromise) return activeFlushPromise;
 
@@ -2060,6 +2102,11 @@ export async function flushSyncQueueDetailed(apiClient) {
     const syncConfig = { _isSyncFlush: true };
 
     for (const item of queue) {
+      if (targetSongId && item.type !== 'REGISTER_USER' && String(item.songId || '') !== targetSongId) {
+        remaining.push(item);
+        continue;
+      }
+
       try {
         if (item.type === 'REGISTER_USER') {
           let res;
@@ -2220,28 +2267,55 @@ export async function flushSyncQueueDetailed(apiClient) {
         }
       } catch (err) {
         const status = err?.response?.status;
-        const msg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Sync error';
-        if (status === 401) {
+        const rawMsg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Sync error';
+        const msg = !status ? `Network error (${rawMsg})` : rawMsg;
+        const nowIso = new Date().toISOString();
+
+        if (status === 401 || (status === 403 && item.type?.startsWith('ADMIN_'))) {
           needsAuth = true;
-          remaining.push(item);
-        } else if (status === 403 && item.type?.startsWith('ADMIN_')) {
-          needsAuth = true;
-          remaining.push(item);
-        } else if (!status || status >= 500 || status === 408 || status === 429 || (status === 403 && item.type === 'UPLOAD_SONG')) {
-          if (status === 403) {
-            errorCount += 1;
-            lastError = msg;
-          }
-          remaining.push(item);
+          errorCount += 1;
+          lastError = msg;
+          remaining.push({
+            ...item,
+            attempts: (item.attempts || 0) + 1,
+            lastError: msg,
+            lastAttemptAt: nowIso,
+            syncFailed: true
+          });
         } else if (item.type === 'UPLOAD_SONG') {
           errorCount += 1;
           lastError = msg;
+          remaining.push({
+            ...item,
+            attempts: (item.attempts || 0) + 1,
+            lastError: msg,
+            lastAttemptAt: nowIso,
+            syncFailed: true
+          });
           const currentAll = getAllOfflineSongs();
-          const updatedAll = currentAll.map((s) =>
-            s._id === item.songId ? { ...s, syncError: msg } : s
-          );
+          const updatedAll = currentAll.map((s) => {
+            if (s._id !== item.songId) return s;
+            const nextSong = {
+              ...s,
+              syncError: msg,
+              syncFailed: true,
+              retryCount: (s.retryCount || 0) + 1,
+              lastSyncAttemptAt: nowIso
+            };
+            cachePendingSongMetadataIDB(nextSong).catch(() => {});
+            return nextSong;
+          });
           saveAllOfflineSongs(updatedAll);
-          await removePendingSongMetadataIDB(item.songId).catch(() => {});
+        } else if (!status || status >= 500 || status === 408 || status === 429) {
+          errorCount += 1;
+          lastError = msg;
+          remaining.push({
+            ...item,
+            attempts: (item.attempts || 0) + 1,
+            lastError: msg,
+            lastAttemptAt: nowIso,
+            syncFailed: true
+          });
         } else {
           errorCount += 1;
           lastError = msg;
@@ -2276,6 +2350,13 @@ export async function flushSyncQueueDetailed(apiClient) {
   });
 
   return activeFlushPromise;
+}
+
+export async function retrySyncQueue(apiClient, songId = null) {
+  return flushSyncQueueDetailed(apiClient, {
+    targetSongId: songId,
+    isManualRetry: true
+  });
 }
 
 export async function flushSyncQueue(apiClient) {

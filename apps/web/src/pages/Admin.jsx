@@ -9,7 +9,7 @@ import {
   mergeOfflineSongsIntoList,
   hydratePendingFromIDB,
   flushSyncQueue,
-  flushSyncQueueDetailed,
+  retrySyncQueue,
   getStoredToken,
   isOfflineSessionToken,
   getSyncQueue
@@ -134,8 +134,14 @@ export default function Admin() {
         loadAdminData(true);
       }
     };
+    const onOnline = () => {
+      if (user?.role === 'admin') {
+        loadAdminData(true);
+      }
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     const intervalId = window.setInterval(() => {
       if (user?.role === 'admin' && typeof navigator !== 'undefined' && navigator.onLine) {
@@ -145,6 +151,7 @@ export default function Admin() {
     return () => {
       window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.clearInterval(intervalId);
     };
@@ -163,7 +170,7 @@ export default function Admin() {
     setError('');
     setNotice('');
     try {
-      const result = await flushSyncQueueDetailed(api);
+      const result = await retrySyncQueue(api);
       const remaining = result?.remainingCount ?? getSyncQueue().length;
       setQueuedCount(remaining);
       if (result?.syncedCount > 0 && remaining === 0) {
@@ -177,7 +184,7 @@ export default function Admin() {
           `Cannot sync ${remaining} queued item(s) while in an offline session. Please sign in online to sync and receive live submissions.`
         );
       } else if (result?.errorCount > 0) {
-        setError(`Sync failed: ${result.lastError || 'Check connection and retry.'}`);
+        setError(`Sync failed: ${result.lastError || 'Check connection and tap Retry Sync.'}`);
       } else {
         setNotice(remaining > 0 ? `${remaining} item(s) waiting in queue.` : 'Offline queue is clear.');
       }
@@ -478,11 +485,12 @@ export default function Admin() {
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           {queuedCount > 0 && (
             <button
+              type="button"
               onClick={handleManualSync}
               disabled={syncingQueue}
               style={{ padding: '8px 16px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244', borderRadius: '18px', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold' }}
             >
-              {syncingQueue ? 'Syncing...' : `↻ Sync Queued (${queuedCount})`}
+              {syncingQueue ? 'Syncing...' : `↻ Retry Sync (${queuedCount})`}
             </button>
           )}
           <button

@@ -19,6 +19,7 @@ import {
   collectFilesFromDirectoryHandle,
   removeLocalSong
 } from '../services/offlineStore';
+import { getSyncQueue, retrySyncQueue } from '../services/offlineEngine';
 
 export default function Library() {
   const [songs, setSongs] = useState(() => getCachedCatalog());
@@ -34,6 +35,8 @@ export default function Library() {
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'device' | 'offline'
   const [searchQuery, setSearchQuery] = useState('');
   const [playlistTarget, setPlaylistTarget] = useState(null);
+  const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
+  const [retryingQueue, setRetryingQueue] = useState(false);
 
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
@@ -69,7 +72,30 @@ export default function Library() {
       })
       .catch(() => setSongs(getCachedCatalog()))
       .finally(() => setLoading(false));
+
+    const onQueueUpdate = (e) => {
+      setQueuedCount(typeof e?.detail?.count === 'number' ? e.detail.count : getSyncQueue().length);
+    };
+    window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
   }, []);
+
+  const handleRetryQueueSync = async () => {
+    setRetryingQueue(true);
+    try {
+      const res = await retrySyncQueue(api);
+      setQueuedCount(res?.remainingCount ?? getSyncQueue().length);
+      if (res?.syncedCount > 0) {
+        setDeviceNotice(`Synced ${res.syncedCount} queued offline action${res.syncedCount === 1 ? '' : 's'}!`);
+      } else if (res?.needsAuth) {
+        setDeviceNotice('Please sign in online to submit queued songs to the server.');
+      } else if (res?.errorCount > 0) {
+        setDeviceNotice(res.lastError || 'Sync failed — check connection and tap Retry Sync.');
+      }
+    } finally {
+      setRetryingQueue(false);
+    }
+  };
 
   const allSongs = [...localSongs, ...songs];
   const tabSongs =
@@ -253,6 +279,25 @@ export default function Library() {
           >
             {syncProgress ? `Saving ${syncProgress.done}/${syncProgress.total}...` : '📥 Save All Offline'}
           </button>
+          {queuedCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRetryQueueSync}
+              disabled={retryingQueue}
+              style={{
+                padding: '8px 16px',
+                background: '#f39c12',
+                color: '#000',
+                border: 'none',
+                borderRadius: '20px',
+                fontWeight: 'bold',
+                fontSize: '13px',
+                cursor: retryingQueue ? 'not-allowed' : 'pointer'
+              }}
+            >
+              {retryingQueue ? 'Syncing...' : `↻ Retry Sync (${queuedCount})`}
+            </button>
+          )}
         </div>
       </div>
 

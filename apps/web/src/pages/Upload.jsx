@@ -9,7 +9,11 @@ import {
   extractClientAudioMetadata,
   getAppSettingsOffline,
   flushSyncQueue,
-  getStoredToken
+  getStoredToken,
+  getQueuedUploadItems,
+  retrySyncQueue,
+  discardQueuedUpload,
+  hydratePendingFromIDB
 } from '../services/offlineEngine';
 
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
@@ -26,6 +30,8 @@ export default function Upload() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [needsOnlineSignIn, setNeedsOnlineSignIn] = useState(false);
+  const [queuedUploads, setQueuedUploads] = useState(() => getQueuedUploadItems());
+  const [retryingId, setRetryingId] = useState(null);
   const [settings, setSettings] = useState(() => getAppSettingsOffline());
   const submittingRef = useRef(false);
   const navigate = useNavigate();
@@ -34,7 +40,46 @@ export default function Upload() {
     api.get('/admin/public-settings')
       .then((res) => { if (res.data?.data) setSettings(res.data.data); })
       .catch(() => {});
+
+    hydratePendingFromIDB()
+      .then(() => setQueuedUploads(getQueuedUploadItems()))
+      .catch(() => {});
+
+    const refreshQueue = () => setQueuedUploads(getQueuedUploadItems());
+    window.addEventListener('smartplay:sync-queue-updated', refreshQueue);
+    window.addEventListener('online', refreshQueue);
+    return () => {
+      window.removeEventListener('smartplay:sync-queue-updated', refreshQueue);
+      window.removeEventListener('online', refreshQueue);
+    };
   }, []);
+
+  const handleRetrySync = async (songId = null) => {
+    setRetryingId(songId || 'ALL');
+    setError('');
+    try {
+      const res = await retrySyncQueue(api, songId);
+      setQueuedUploads(getQueuedUploadItems());
+      if (res?.syncedCount > 0) {
+        setNeedsOnlineSignIn(false);
+        setSuccess(
+          `Synced ${res.syncedCount} track${res.syncedCount === 1 ? '' : 's'} to the server! Now awaiting Admin approval.`
+        );
+      } else if (res?.needsAuth) {
+        setNeedsOnlineSignIn(true);
+        setError('Please sign in online to submit queued songs to Admin.');
+      } else if (res?.errorCount > 0) {
+        setError(res.lastError || 'Re-submission failed. Check your connection and tap Retry Sync.');
+      }
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const handleDiscardQueued = async (songId) => {
+    await discardQueuedUpload(songId);
+    setQueuedUploads(getQueuedUploadItems());
+  };
 
   const maxMB = Number(settings?.maxUploadSizeMB ?? 50);
   const maxAudioBytes = maxMB * 1024 * 1024;
@@ -64,7 +109,7 @@ export default function Upload() {
     setSuccess('');
     setNeedsOnlineSignIn(false);
 
-    const saveLocallyOffline = async (customMessage = '', requireOnlineLogin = false) => {
+    const saveLocallyOffline = async (customMessage = '', requireOnlineLogin = false, keepOnPage = false) => {
       setUploadProgress(40);
       const coverDataUrl = coverFile ? await fileToDataUrl(coverFile) : '';
       const song = await uploadSongOffline({
@@ -75,6 +120,7 @@ export default function Upload() {
         coverDataUrl
       });
       setUploadProgress(100);
+      setQueuedUploads(getQueuedUploadItems());
       if (requireOnlineLogin) {
         setNeedsOnlineSignIn(true);
       }
@@ -82,9 +128,9 @@ export default function Upload() {
         customMessage ||
           (song.status === 'approved'
             ? 'Song saved offline on this device! Will sync automatically when online.'
-            : 'Song saved offline on this device (not sent to Admin yet). Will sync automatically when online.')
+            : 'Song saved offline on this device (not sent to Admin yet). Use Retry Sync when online.')
       );
-      if (!requireOnlineLogin) {
+      if (!requireOnlineLogin && !keepOnPage) {
         setTimeout(() => navigate('/dashboard'), 1600);
       }
     };
@@ -163,7 +209,11 @@ export default function Upload() {
       const status = err?.response?.status;
       if (!err.response || status >= 500) {
         try {
-          await saveLocallyOffline();
+          await saveLocallyOffline(
+            'Could not reach server due to network instability — track saved in your offline queue. Tap "Retry Sync" below to re-submit to Admin.',
+            false,
+            true
+          );
           return;
         } catch (offlineErr) {
           setError(offlineErr.message || 'Upload failed.');
@@ -287,6 +337,100 @@ export default function Upload() {
         <p style={{ color: '#888', fontSize: '13px' }}>• {settings?.autoApproveSongs ? 'Auto-approve enabled for new tracks' : 'Tracks reviewed by admin before publishing'}</p>
         <p style={{ color: '#888', fontSize: '13px' }}>• Works offline & syncs when online</p>
       </div>
+
+      {queuedUploads.length > 0 && (
+        <div style={{ marginTop: '24px', padding: '16px', background: '#161410', border: '1px solid #f39c1255', borderRadius: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+            <div>
+              <h4 style={{ margin: 0, color: '#f39c12' }}>
+                ⏳ Offline Upload Queue ({queuedUploads.length})
+              </h4>
+              <p style={{ color: '#bbb', fontSize: '12px', margin: '4px 0 0' }}>
+                Songs waiting on this device until they reach the server for Admin approval.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleRetrySync(null)}
+              disabled={retryingId !== null}
+              style={{
+                padding: '8px 14px',
+                background: '#1db954',
+                color: '#000',
+                border: 'none',
+                borderRadius: '16px',
+                fontWeight: 'bold',
+                fontSize: '12px',
+                cursor: retryingId !== null ? 'not-allowed' : 'pointer'
+              }}
+            >
+              {retryingId === 'ALL' ? 'Syncing...' : `↻ Retry Sync (${queuedUploads.length})`}
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {queuedUploads.map((item) => (
+              <div
+                key={item.id || item.songId}
+                style={{
+                  background: '#111',
+                  border: item.syncFailed ? '1px solid #e74c3c55' : '1px solid #262626',
+                  borderRadius: '8px',
+                  padding: '10px 12px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '10px',
+                  flexWrap: 'wrap'
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 'bold', fontSize: '13px', color: '#fff' }}>{item.title}</div>
+                  <div style={{ fontSize: '11px', color: item.lastError ? '#e74c3c' : '#f39c12', marginTop: '2px' }}>
+                    {item.lastError
+                      ? `Failed (${item.attempts || 1}x): ${item.lastError}`
+                      : 'Queued locally — not yet sent to Admin'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleRetrySync(item.songId)}
+                    disabled={retryingId !== null}
+                    style={{
+                      padding: '6px 10px',
+                      background: '#1db95422',
+                      color: '#1db954',
+                      border: '1px solid #1db95455',
+                      borderRadius: '6px',
+                      fontWeight: 'bold',
+                      fontSize: '11px',
+                      cursor: retryingId !== null ? 'not-allowed' : 'pointer'
+                    }}
+                  >
+                    {retryingId === item.songId ? 'Retrying...' : '↻ Retry Sync'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDiscardQueued(item.songId)}
+                    disabled={retryingId !== null}
+                    style={{
+                      padding: '6px 10px',
+                      background: '#2a1818',
+                      color: '#e74c3c',
+                      border: '1px solid #e74c3c44',
+                      borderRadius: '6px',
+                      fontSize: '11px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -12,7 +12,9 @@ import {
   dedupeSongsList,
   hydratePendingFromIDB,
   flushSyncQueue,
-  flushSyncQueueDetailed,
+  retrySyncQueue,
+  getQueuedUploadItems,
+  discardQueuedUpload,
   getStoredToken,
   isOfflineSessionToken,
   getSyncQueue
@@ -34,10 +36,13 @@ export default function Dashboard() {
   const [selectedSongIds, setSelectedSongIds] = useState([]);
   const [hoveredSongId, setHoveredSongId] = useState(null);
   const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
+  const [queuedUploads, setQueuedUploads] = useState(() => getQueuedUploadItems());
   const [syncingQueue, setSyncingQueue] = useState(false);
+  const [retryingSongId, setRetryingSongId] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
+  const [syncErrorNotice, setSyncErrorNotice] = useState('');
   const [usingOfflineFallback, setUsingOfflineFallback] = useState(() => isOfflineSessionToken());
   const [error, setError] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -73,6 +78,7 @@ export default function Dashboard() {
         await flushSyncQueue(api).catch(() => {});
       }
       setQueuedCount(getSyncQueue().length);
+      setQueuedUploads(getQueuedUploadItems());
 
       const res = await api.get('/admin/dashboard');
       const fellBack = Boolean(
@@ -145,6 +151,7 @@ export default function Dashboard() {
           setData(dash);
           if (user.role === 'admin') applyAdminPayload(dash);
           setQueuedCount(getSyncQueue().length);
+          setQueuedUploads(getQueuedUploadItems());
           setError(false);
           setRetrying(false);
           return;
@@ -186,6 +193,7 @@ export default function Dashboard() {
       } else {
         setQueuedCount(getSyncQueue().length);
       }
+      setQueuedUploads(getQueuedUploadItems());
       if (e?.detail?.syncedCount > 0 && user) {
         fetchDashboard();
       }
@@ -195,8 +203,14 @@ export default function Dashboard() {
         fetchDashboard();
       }
     };
+    const onOnline = () => {
+      if (user) {
+        fetchDashboard();
+      }
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     const intervalId = window.setInterval(() => {
       if (user && typeof navigator !== 'undefined' && navigator.onLine) {
@@ -206,6 +220,7 @@ export default function Dashboard() {
     return () => {
       window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.clearInterval(intervalId);
     };
@@ -219,34 +234,47 @@ export default function Dashboard() {
     return () => window.clearTimeout(autoHideTimer);
   }, [hoveredSongId]);
 
-  const handleManualSync = async () => {
+  const handleManualSync = async (targetSongId = null) => {
     setSyncingQueue(true);
+    setRetryingSongId(targetSongId || 'ALL');
     setActionNotice('');
+    setSyncErrorNotice('');
     try {
-      const result = await flushSyncQueueDetailed(api);
+      const result = await retrySyncQueue(api, targetSongId);
       const remaining = result?.remainingCount ?? getSyncQueue().length;
       setQueuedCount(remaining);
+      setQueuedUploads(getQueuedUploadItems());
       if (result?.syncedCount > 0 && remaining === 0) {
-        setActionNotice(`Synced ${result.syncedCount} queued offline action${result.syncedCount === 1 ? '' : 's'}!`);
+        setActionNotice(
+          `Synced ${result.syncedCount} queued track${result.syncedCount === 1 ? '' : 's'}! Now awaiting Admin approval.`
+        );
       } else if (result?.syncedCount > 0) {
         setActionNotice(
           `Synced ${result.syncedCount} item(s). ${remaining} remaining${result.needsAuth ? ' — sign in online to finish syncing.' : '.'}`
         );
       } else if (result?.needsAuth || isOfflineSessionToken()) {
-        setActionNotice(
+        setSyncErrorNotice(
           `Cannot sync ${remaining} queued item(s) while in an offline session. Please sign in online to sync and receive live submissions.`
         );
       } else if (result?.errorCount > 0) {
-        setActionNotice(`Sync failed: ${result.lastError || 'Check connection and retry.'}`);
+        setSyncErrorNotice(`Sync failed: ${result.lastError || 'Check connection and tap Retry Sync.'}`);
       } else {
         setActionNotice(remaining > 0 ? `${remaining} item(s) waiting in queue.` : 'Offline queue is clear.');
       }
       await fetchDashboard();
     } catch {
-      setActionNotice('Could not sync queued actions right now.');
+      setSyncErrorNotice('Could not sync queued actions right now. Check connection and retry.');
     } finally {
       setSyncingQueue(false);
+      setRetryingSongId(null);
     }
+  };
+
+  const handleDiscardQueued = async (songId) => {
+    await discardQueuedUpload(songId);
+    setQueuedCount(getSyncQueue().length);
+    setQueuedUploads(getQueuedUploadItems());
+    await fetchDashboard();
   };
 
   const handleSongAction = async (action, songId) => {
@@ -493,22 +521,43 @@ export default function Dashboard() {
                   ? '🔒 Offline Session Active — Showing cached data on this device, not live server submissions. Sign in online to sync queued items and view new uploads.'
                   : '📡 Offline Mode — Showing cached local data. Queued songs and actions will sync automatically when back online.'}
               </span>
-              {(typeof navigator === 'undefined' || navigator.onLine) && (
-                <Link
-                  to="/login"
-                  style={{
-                    padding: '6px 14px',
-                    background: '#1db954',
-                    color: '#000',
-                    borderRadius: '16px',
-                    fontWeight: 'bold',
-                    textDecoration: 'none',
-                    fontSize: '12px'
-                  }}
-                >
-                  Sign In Online →
-                </Link>
-              )}
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                {queuedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleManualSync(null)}
+                    disabled={syncingQueue}
+                    style={{
+                      padding: '6px 14px',
+                      background: '#222',
+                      color: '#f39c12',
+                      border: '1px solid #f39c1266',
+                      borderRadius: '16px',
+                      fontWeight: 'bold',
+                      fontSize: '12px',
+                      cursor: syncingQueue ? 'not-allowed' : 'pointer'
+                    }}
+                  >
+                    {syncingQueue ? 'Syncing...' : `↻ Retry Sync (${queuedCount})`}
+                  </button>
+                )}
+                {(typeof navigator === 'undefined' || navigator.onLine) && (
+                  <Link
+                    to="/login"
+                    style={{
+                      padding: '6px 14px',
+                      background: '#1db954',
+                      color: '#000',
+                      borderRadius: '16px',
+                      fontWeight: 'bold',
+                      textDecoration: 'none',
+                      fontSize: '12px'
+                    }}
+                  >
+                    Sign In Online →
+                  </Link>
+                )}
+              </div>
             </div>
           )}
 
@@ -552,12 +601,70 @@ export default function Dashboard() {
                   </motion.div>
                 ))}
               </div>
+
+              {actionNotice && (
+                <div style={{ background: '#1db95422', border: '1px solid #1db95444', color: '#1db954', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '13px' }}>
+                  {actionNotice}
+                </div>
+              )}
+              {syncErrorNotice && (
+                <div style={{ background: '#e74c3c22', border: '1px solid #e74c3c44', color: '#e74c3c', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '13px' }}>
+                  {syncErrorNotice}
+                </div>
+              )}
+
+              {(queuedUploads.length > 0 || queuedCount > 0) && (
+                <div style={{
+                  background: '#f39c121a',
+                  border: '1px solid #f39c1266',
+                  borderRadius: '12px',
+                  padding: '14px 16px',
+                  marginBottom: '18px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '12px'
+                }}>
+                  <div>
+                    <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#f7c568' }}>
+                      ⏳ {queuedUploads.length || queuedCount} offline {(queuedUploads.length || queuedCount) === 1 ? 'upload waiting' : 'uploads waiting'} to reach Admin
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#ddd', marginTop: '2px' }}>
+                      {queuedUploads.some((q) => q.syncFailed || q.lastError)
+                        ? `Last sync issue: ${queuedUploads.find((q) => q.lastError)?.lastError || 'Network instability'}. Tap Retry Sync to re-submit.`
+                        : 'Saved safely on this device. Tap Retry Sync when connected to submit for Admin approval.'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleManualSync(null)}
+                      disabled={syncingQueue}
+                      style={{
+                        padding: '8px 16px',
+                        background: '#1db954',
+                        color: '#000',
+                        border: 'none',
+                        borderRadius: '18px',
+                        fontWeight: 'bold',
+                        fontSize: '12px',
+                        cursor: syncingQueue ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      {syncingQueue && retryingSongId === 'ALL' ? 'Syncing...' : `↻ Retry Sync (${queuedUploads.length || queuedCount})`}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <h4>My Songs</h4>
               {data.mySongs?.map((song, i) => {
                 const isLocalOnly = String(song._id).startsWith('off_') || song.offlineCreated;
+                const hasSyncError = Boolean(song.syncError || song.syncFailed);
                 return (
                 <motion.div key={song._id} initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}
-                  style={{ padding: '12px', background: '#111', borderRadius: '6px', marginBottom: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  style={{ padding: '12px', background: '#111', border: hasSyncError ? '1px solid #e74c3c55' : '1px solid transparent', borderRadius: '6px', marginBottom: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     {song.coverImage ? (
                       <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '36px', height: '36px', borderRadius: '4px', objectFit: 'cover' }} />
@@ -566,18 +673,58 @@ export default function Dashboard() {
                     )}
                     <span>
                       {song.title}{' '}
-                      <span style={{ color: isLocalOnly ? '#f39c12' : song.status === 'approved' ? '#1db954' : song.status === 'rejected' ? '#e74c3c' : '#888' }}>
+                      <span style={{ color: hasSyncError ? '#e74c3c' : isLocalOnly ? '#f39c12' : song.status === 'approved' ? '#1db954' : song.status === 'rejected' ? '#e74c3c' : '#888' }}>
                         {isLocalOnly
                           ? song.syncError
-                            ? `(sync error: ${song.syncError})`
+                            ? `(sync failed: ${song.syncError})`
                             : '(saved on this device — not yet sent to Admin)'
                           : song.status === 'pending'
-                            ? '(pending admin review)'
+                            ? '(pending admin approval)'
                             : `(${song.status})`}
                       </span>
                     </span>
                   </div>
-                  <span style={{ color: '#1db954' }}>ZMW {Number(song.revenue || 0).toFixed(2)}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    {isLocalOnly && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleManualSync(song._id)}
+                          disabled={syncingQueue}
+                          style={{
+                            padding: '5px 10px',
+                            background: '#1db95422',
+                            color: '#1db954',
+                            border: '1px solid #1db95455',
+                            borderRadius: '6px',
+                            fontWeight: 'bold',
+                            fontSize: '12px',
+                            cursor: syncingQueue ? 'not-allowed' : 'pointer'
+                          }}
+                        >
+                          {syncingQueue && retryingSongId === song._id ? 'Retrying...' : '↻ Retry Sync'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDiscardQueued(song._id)}
+                          disabled={syncingQueue}
+                          title="Discard queued upload"
+                          style={{
+                            padding: '5px 8px',
+                            background: '#2a1818',
+                            color: '#e74c3c',
+                            border: '1px solid #e74c3c44',
+                            borderRadius: '6px',
+                            fontSize: '12px',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </>
+                    )}
+                    <span style={{ color: '#1db954' }}>ZMW {Number(song.revenue || 0).toFixed(2)}</span>
+                  </div>
                 </motion.div>
                 );
               })}
@@ -710,6 +857,11 @@ export default function Dashboard() {
                   {actionNotice}
                 </div>
               )}
+              {syncErrorNotice && (
+                <div style={{ background: '#e74c3c22', border: '1px solid #e74c3c44', color: '#e74c3c', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '13px' }}>
+                  {syncErrorNotice}
+                </div>
+              )}
 
               {adminSection === 'songs' && (
                 <div style={{ background: '#121212', border: '1px solid #242424', borderRadius: '14px', padding: '20px', marginBottom: '20px' }}>
@@ -719,7 +871,7 @@ export default function Dashboard() {
                       {queuedCount > 0 && (
                         <button
                           type="button"
-                          onClick={handleManualSync}
+                          onClick={() => handleManualSync(null)}
                           disabled={syncingQueue}
                           style={{
                             padding: '7px 14px',
@@ -732,7 +884,7 @@ export default function Dashboard() {
                             cursor: 'pointer'
                           }}
                         >
-                          {syncingQueue ? 'Syncing...' : `↻ Sync Queued (${queuedCount})`}
+                          {syncingQueue ? 'Syncing...' : `↻ Retry Sync (${queuedCount})`}
                         </button>
                       )}
                       {(statusFilter === 'pending' || statusFilter === 'all') && pendingSongs.length > 0 && (

@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { getSyncQueue, getStoredToken } from '../services/offlineEngine';
+import { getSyncQueue, getStoredToken, retrySyncQueue } from '../services/offlineEngine';
+import api from '../services/api';
 
 function InstallGuideModal({ onClose, isIOS, isAndroid, isInIframe, isInstallable, onNativeInstall }) {
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '/';
@@ -346,32 +347,54 @@ export function PWAInstallBanner() {
   );
 }
 
+function readQueueSnapshot() {
+  const q = getSyncQueue();
+  const tok = getStoredToken();
+  const needsAuth =
+    q.length > 0 &&
+    (!tok || tok.startsWith('offline.')) &&
+    !q.some((item) => item.type === 'REGISTER_USER');
+  const failedItem = q.find((item) => item?.syncFailed || item?.lastError);
+  return {
+    count: q.length,
+    needsAuth,
+    hasFailed: Boolean(failedItem),
+    lastError: failedItem?.lastError || ''
+  };
+}
+
 export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
-  const [pendingCount, setPendingCount] = useState(() => getSyncQueue().length);
-  const [needsAuth, setNeedsAuth] = useState(() => {
-    const q = getSyncQueue();
-    const tok = getStoredToken();
-    return q.length > 0 && (!tok || tok.startsWith('offline.')) && !q.some((item) => item.type === 'REGISTER_USER');
-  });
+  const [queueState, setQueueState] = useState(() => readQueueSnapshot());
+  const [retrying, setRetrying] = useState(false);
+  const [syncNotice, setSyncNotice] = useState('');
   const [visible, setVisible] = useState(() => {
-    const q = getSyncQueue();
+    const snap = readQueueSnapshot();
     const online = typeof navigator === 'undefined' || navigator.onLine;
-    return !online || q.length > 0;
+    return !online || snap.count > 0;
   });
+
+  const { count: pendingCount, needsAuth, hasFailed, lastError } = queueState;
 
   useEffect(() => {
     const onQueueUpdate = (e) => {
-      const q = getSyncQueue();
-      const tok = getStoredToken();
-      const nextCount = e?.detail?.count ?? q.length;
-      setPendingCount(nextCount);
-      if (typeof e?.detail?.needsAuth === 'boolean') {
-        setNeedsAuth(e.detail.needsAuth);
-      } else {
-        setNeedsAuth(q.length > 0 && (!tok || tok.startsWith('offline.')) && !q.some((item) => item.type === 'REGISTER_USER'));
-      }
-      if (nextCount > 0) {
+      const snap = readQueueSnapshot();
+      const nextCount = e?.detail?.count ?? snap.count;
+      const nextNeedsAuth = typeof e?.detail?.needsAuth === 'boolean' ? e.detail.needsAuth : snap.needsAuth;
+      const nextLastError = e?.detail?.lastError || snap.lastError;
+      const nextHasFailed = Boolean(snap.hasFailed || e?.detail?.errorCount > 0 || nextLastError);
+
+      setQueueState({
+        count: nextCount,
+        needsAuth: nextNeedsAuth,
+        hasFailed: nextHasFailed,
+        lastError: nextLastError
+      });
+
+      if (e?.detail?.syncedCount > 0 && nextCount === 0) {
+        setSyncNotice(`✓ Synced ${e.detail.syncedCount} offline ${e.detail.syncedCount === 1 ? 'change' : 'changes'}!`);
+        setVisible(true);
+      } else if (nextCount > 0) {
         setVisible(true);
       }
     };
@@ -380,18 +403,52 @@ export function OfflineIndicator() {
   }, []);
 
   useEffect(() => {
-    if (isOnline && pendingCount === 0) {
+    if (isOnline && pendingCount === 0 && !syncNotice) {
       setVisible(false);
       return undefined;
     }
     setVisible(true);
+    if (hasFailed && pendingCount > 0) {
+      return undefined;
+    }
     const hideTimer = window.setTimeout(() => {
+      setSyncNotice('');
       setVisible(false);
-    }, 6000);
+    }, syncNotice ? 4000 : 7000);
     return () => window.clearTimeout(hideTimer);
-  }, [isOnline, pendingCount, needsAuth]);
+  }, [isOnline, pendingCount, needsAuth, hasFailed, syncNotice]);
 
-  if (!visible || (isOnline && pendingCount === 0)) return null;
+  const handleRetrySync = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    setSyncNotice('');
+    try {
+      const res = await retrySyncQueue(api);
+      const snap = readQueueSnapshot();
+      setQueueState(snap);
+      if (res?.syncedCount > 0 && snap.count === 0) {
+        setSyncNotice(`✓ Synced ${res.syncedCount} queued ${res.syncedCount === 1 ? 'item' : 'items'}!`);
+      } else if (res?.needsAuth) {
+        setSyncNotice('Sign in online to sync queued items.');
+      } else if (res?.errorCount > 0) {
+        setSyncNotice(res.lastError || 'Sync failed — check connection and retry.');
+      }
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  if (!visible || (isOnline && pendingCount === 0 && !syncNotice)) return null;
+
+  const bgColor =
+    isOnline && pendingCount === 0 && syncNotice
+      ? '#1db954'
+      : hasFailed
+        ? '#e74c3c'
+        : isOnline && !needsAuth
+          ? '#1db954'
+          : '#f39c12';
+  const textColor = hasFailed ? '#fff' : '#000';
 
   return (
     <>
@@ -410,8 +467,8 @@ export function OfflineIndicator() {
           right: '20px',
           maxWidth: 'calc(100vw - 40px)',
           zIndex: 1200,
-          background: isOnline ? (needsAuth ? '#f39c12' : '#1db954') : '#f39c12',
-          color: '#000',
+          background: bgColor,
+          color: textColor,
           padding: '8px 14px',
           borderRadius: '14px',
           fontSize: '12px',
@@ -419,24 +476,32 @@ export function OfflineIndicator() {
           boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
           display: 'flex',
           alignItems: 'center',
+          flexWrap: 'wrap',
           gap: '10px',
           animation: 'smartplayToastPop 0.24s ease-out'
         }}
       >
-        {isOnline ? (
+        {syncNotice && pendingCount === 0 ? (
+          <span>{syncNotice}</span>
+        ) : isOnline ? (
           needsAuth ? (
             <span>
               🔒 {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'} waiting —{' '}
               <Link
                 to="/login"
                 onClick={() => setVisible(false)}
-                style={{ color: '#000', textDecoration: 'underline', fontWeight: 'bold' }}
+                style={{ color: textColor, textDecoration: 'underline', fontWeight: 'bold' }}
               >
                 Sign in online to sync
               </Link>
             </span>
+          ) : hasFailed ? (
+            <span>
+              ⚠️ {pendingCount} queued {pendingCount === 1 ? 'upload' : 'uploads'} failed to sync
+              {lastError ? `: ${lastError}` : ''}
+            </span>
           ) : (
-            <span>🔄 Syncing {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'}...</span>
+            <span>🔄 {pendingCount} offline {pendingCount === 1 ? 'change' : 'changes'} queued</span>
           )
         ) : (
           <span>
@@ -444,14 +509,37 @@ export function OfflineIndicator() {
             {pendingCount > 0 ? ` (${pendingCount} queued)` : ''}
           </span>
         )}
+        {pendingCount > 0 && (
+          <button
+            type="button"
+            onClick={handleRetrySync}
+            disabled={retrying}
+            style={{
+              background: hasFailed ? '#fff' : 'rgba(0,0,0,0.85)',
+              color: hasFailed ? '#000' : '#fff',
+              border: 'none',
+              borderRadius: '12px',
+              padding: '4px 10px',
+              fontSize: '11px',
+              fontWeight: 'bold',
+              cursor: retrying ? 'not-allowed' : 'pointer',
+              flexShrink: 0
+            }}
+          >
+            {retrying ? 'Syncing...' : '↻ Retry Sync'}
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => setVisible(false)}
+          onClick={() => {
+            setSyncNotice('');
+            setVisible(false);
+          }}
           aria-label="Dismiss notification"
           style={{
-            background: 'rgba(0,0,0,0.14)',
+            background: hasFailed ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.14)',
             border: 'none',
-            color: '#000',
+            color: textColor,
             borderRadius: '50%',
             width: '20px',
             height: '20px',
