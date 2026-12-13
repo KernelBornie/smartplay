@@ -30,6 +30,7 @@
     { "source": "/auth/(.*)", "destination": "/api/index.js" },
     { "source": "/admin/(.*)", "destination": "/api/index.js" },
     { "source": "/stream/(.*)", "destination": "/api/index.js" },
+    { "source": "/uploads/(.*)", "destination": "/api/index.js" },
     { "source": "/health", "destination": "/api/index.js" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]

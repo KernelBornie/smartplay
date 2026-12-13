@@ -84,8 +84,11 @@ export default function Live() {
   const [copySuccess, setCopySuccess] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [isLiveFullscreen, setIsLiveFullscreen] = useState(false);
 
   const wsRef = useRef(null);
+  const liveStageRef = useRef(null);
+  const liveNativeFsRef = useRef(false);
   const hostVideoRef = useRef(null);
   const viewerVideoRef = useRef(null);
   const studioCanvasRef = useRef(null);
@@ -115,6 +118,67 @@ export default function Live() {
       setLoadingLobby(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const onFsChange = () => {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement;
+      if (fsEl && fsEl === liveStageRef.current) {
+        liveNativeFsRef.current = true;
+        setIsLiveFullscreen(true);
+      } else if (liveNativeFsRef.current) {
+        liveNativeFsRef.current = false;
+        setIsLiveFullscreen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && isLiveFullscreen) {
+        setIsLiveFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isLiveFullscreen]);
+
+  const toggleLiveFullscreen = async () => {
+    if (isLiveFullscreen) {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement;
+      if (fsEl) {
+        try {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+          else if (document.msExitFullscreen) document.msExitFullscreen();
+        } catch {}
+      }
+      liveNativeFsRef.current = false;
+      setIsLiveFullscreen(false);
+      return;
+    }
+    setIsLiveFullscreen(true);
+    const stageEl = liveStageRef.current;
+    if (stageEl) {
+      try {
+        if (stageEl.requestFullscreen) {
+          await stageEl.requestFullscreen({ navigationUI: 'hide' });
+          liveNativeFsRef.current = true;
+        } else if (stageEl.webkitRequestFullscreen) {
+          stageEl.webkitRequestFullscreen();
+          liveNativeFsRef.current = true;
+        } else if (stageEl.msRequestFullscreen) {
+          stageEl.msRequestFullscreen();
+          liveNativeFsRef.current = true;
+        }
+      } catch {
+        liveNativeFsRef.current = false;
+      }
+    }
+  };
 
   useEffect(() => {
     if (!streamId) {
@@ -682,17 +746,61 @@ export default function Live() {
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(290px, 1fr)', gap: '18px', alignItems: 'start' }}>
             {/* Main Stage */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{
-                position: 'relative',
-                background: '#09090b',
-                border: '1px solid #262626',
-                borderRadius: '16px',
-                overflow: 'hidden',
-                aspectRatio: '16 / 9',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}>
+              <div
+                ref={liveStageRef}
+                className="smartplay-video-stage"
+                style={
+                  isLiveFullscreen
+                    ? {
+                        position: 'fixed',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        width: '100%',
+                        height: '100%',
+                        zIndex: 2147483647,
+                        background: '#000',
+                        borderRadius: 0,
+                        overflow: 'hidden',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }
+                    : {
+                        position: 'relative',
+                        background: '#09090b',
+                        border: '1px solid #262626',
+                        borderRadius: '16px',
+                        overflow: 'hidden',
+                        aspectRatio: '16 / 9',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }
+                }
+              >
+                <button
+                  type="button"
+                  onClick={toggleLiveFullscreen}
+                  title={isLiveFullscreen ? 'Exit Fullscreen' : 'Play video in full screen'}
+                  style={{
+                    position: 'absolute',
+                    top: isLiveFullscreen ? 'max(14px, env(safe-area-inset-top))' : '12px',
+                    right: isLiveFullscreen ? 'max(14px, env(safe-area-inset-right))' : '12px',
+                    zIndex: 10,
+                    padding: '6px 12px',
+                    background: isLiveFullscreen ? 'rgba(29, 185, 84, 0.92)' : 'rgba(0, 0, 0, 0.68)',
+                    color: isLiveFullscreen ? '#000' : '#fff',
+                    border: isLiveFullscreen ? 'none' : '1px solid rgba(255,255,255,0.28)',
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    fontWeight: '700',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {isLiveFullscreen ? '✕ Exit Fullscreen' : '⛶ Fullscreen'}
+                </button>
                 {isHostUser ? (
                   <>
                     <video
@@ -703,7 +811,7 @@ export default function Live() {
                       style={{
                         width: '100%',
                         height: '100%',
-                        objectFit: 'contain',
+                        objectFit: isLiveFullscreen ? 'cover' : 'contain',
                         display: broadcastActive && localMediaStreamRef.current?.getVideoTracks().length > 0 ? 'block' : 'none'
                       }}
                     />
@@ -768,12 +876,12 @@ export default function Live() {
                       style={{
                         width: '100%',
                         height: '100%',
-                        objectFit: 'contain',
+                        objectFit: isLiveFullscreen ? 'cover' : 'contain',
                         display: mseMimeRef.current ? 'block' : 'none'
                       }}
                     />
                     {!mseMimeRef.current && liveFrameUrl ? (
-                      <img src={liveFrameUrl} alt="Live stream" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                      <img src={liveFrameUrl} alt="Live stream" style={{ width: '100%', height: '100%', objectFit: isLiveFullscreen ? 'cover' : 'contain' }} />
                     ) : !mseMimeRef.current && (
                       <div style={{ textAlign: 'center', padding: '24px', color: '#aaa' }}>
                         <div style={{ fontSize: '42px', marginBottom: '10px' }}>{isLive ? '📡' : '🎬'}</div>

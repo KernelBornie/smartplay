@@ -40,6 +40,8 @@ export default function Player() {
     setPlaybackRate,
     videoViewMode,
     setVideoViewMode,
+    isFullscreenVideo,
+    toggleFullscreen,
     sleepTimerMode,
     sleepTimerRemainingSec,
     sleepTimerNotice,
@@ -101,7 +103,10 @@ export default function Player() {
     setPlaybackRate(next);
   };
 
-  const isVideo = currentTrack?.mediaType === 'video';
+  const isVideo =
+    currentTrack?.mediaType === 'video' ||
+    String(currentTrack?.mimeType || '').toLowerCase().startsWith('video/') ||
+    /\.(mp4|m4v|mov|webm|mkv|avi|ogv|3gp)(\?|$)/i.test(String(currentTrack?.fileUrl || currentTrack?.fileName || ''));
   const isPodcast = currentTrack?.mediaType === 'podcast';
 
   const handleDownload = async () => {
@@ -403,6 +408,25 @@ export default function Player() {
                 Mini Player {sleepActive ? `· 🌙 ${sleepBadgeText}` : ''}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                {isVideo && (
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    title={isFullscreenVideo ? 'Exit Fullscreen' : 'Play Video Fullscreen'}
+                    style={{
+                      background: isFullscreenVideo ? '#1db95422' : '#222',
+                      border: isFullscreenVideo ? '1px solid #1db954' : '1px solid #333',
+                      color: isFullscreenVideo ? '#1db954' : '#ddd',
+                      padding: '3px 7px',
+                      borderRadius: '6px',
+                      fontSize: '11px',
+                      fontWeight: '700',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ⛶
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => togglePopover('lyrics')}
@@ -783,23 +807,42 @@ export default function Player() {
               }}
             />
             {isVideo && (
-              <button
-                type="button"
-                onClick={() => setVideoViewMode(videoViewMode === 'minimized' ? 'floating' : videoViewMode === 'floating' ? 'cinema' : 'floating')}
-                title="Toggle video screen (PiP / Theater)"
-                style={{
-                  background: videoViewMode !== 'minimized' ? '#1db95422' : '#222',
-                  border: videoViewMode !== 'minimized' ? '1px solid #1db954' : '1px solid #333',
-                  color: videoViewMode !== 'minimized' ? '#1db954' : '#fff',
-                  padding: '6px 9px',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  fontWeight: '600',
-                  cursor: 'pointer'
-                }}
-              >
-                🎬 {videoViewMode === 'cinema' ? 'PiP' : videoViewMode === 'minimized' ? 'Show Video' : 'Theater'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  title={isFullscreenVideo ? 'Exit Fullscreen' : 'Play video in full screen'}
+                  style={{
+                    background: isFullscreenVideo ? '#1db954' : '#1db95422',
+                    border: '1px solid #1db954',
+                    color: isFullscreenVideo ? '#000' : '#1db954',
+                    padding: '6px 9px',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontWeight: '700',
+                    cursor: 'pointer'
+                  }}
+                >
+                  ⛶ Fullscreen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVideoViewMode(videoViewMode === 'minimized' ? 'floating' : videoViewMode === 'floating' ? 'cinema' : 'floating')}
+                  title="Toggle video screen (PiP / Theater)"
+                  style={{
+                    background: videoViewMode !== 'minimized' ? '#1db95422' : '#222',
+                    border: videoViewMode !== 'minimized' ? '1px solid #1db954' : '1px solid #333',
+                    color: videoViewMode !== 'minimized' ? '#1db954' : '#fff',
+                    padding: '6px 9px',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontWeight: '600',
+                    cursor: 'pointer'
+                  }}
+                >
+                  🎬 {videoViewMode === 'cinema' ? 'PiP' : videoViewMode === 'minimized' ? 'Show Video' : 'Theater'}
+                </button>
+              </>
             )}
             <button
               type="button"

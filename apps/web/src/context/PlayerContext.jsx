@@ -23,6 +23,21 @@ export const SLEEP_TIMER_PRESETS = [5, 15, 30, 45, 60];
 export const CROSSFADE_PRESETS = [0, 2, 4, 6, 8, 12];
 export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
 
+function isVideoMedia(track) {
+  if (!track) return false;
+  if (track.mediaType === 'video') return true;
+  if (String(track.mimeType || '').toLowerCase().startsWith('video/')) return true;
+  const src = String(track.fileUrl || track.fileName || '').toLowerCase();
+  return /\.(mp4|m4v|mov|webm|mkv|avi|ogv|3gp)(\?|$)/.test(src);
+}
+
+function formatVideoTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
 function loadInitialPlayerViewMode() {
   try {
     const saved = localStorage.getItem(PLAYER_VIEW_MODE_KEY);
@@ -120,7 +135,13 @@ export function PlayerProvider({ children }) {
   const [analyserNode, setAnalyserNode] = useState(null);
   const [playerViewMode, setPlayerViewModeState] = useState(() => loadInitialPlayerViewMode());
   const [activeDeckState, setActiveDeckState] = useState('A');
-  const [videoViewMode, setVideoViewMode] = useState('floating'); // 'floating' | 'cinema' | 'minimized'
+  const [videoViewMode, setVideoViewMode] = useState('floating'); // 'floating' | 'cinema' | 'fullscreen' | 'minimized'
+  const [videoFitMode, setVideoFitMode] = useState('cover'); // 'cover' fills screen on PC & Android, 'contain' fits uncropped
+  const [showFsControls, setShowFsControls] = useState(true);
+  const videoStageRef = useRef(null);
+  const preFullscreenModeRef = useRef('floating');
+  const nativeFullscreenActiveRef = useRef(false);
+  const fsControlsTimerRef = useRef(null);
   const [playbackRate, setPlaybackRateState] = useState(1);
   const playbackRateRef = useRef(1);
   const [videoNotice, setVideoNotice] = useState('');
@@ -410,6 +431,84 @@ export function PlayerProvider({ children }) {
     setDeckLevel
   ]);
 
+  const revealFsControls = useCallback(() => {
+    setShowFsControls(true);
+    if (fsControlsTimerRef.current) {
+      clearTimeout(fsControlsTimerRef.current);
+    }
+    fsControlsTimerRef.current = setTimeout(() => {
+      const el = getDeckEl(activeDeckRef.current);
+      if (el && !el.paused) {
+        setShowFsControls(false);
+      }
+    }, 3200);
+  }, [getDeckEl]);
+
+  const enterFullscreen = useCallback(async () => {
+    setVideoViewMode((prev) => {
+      if (prev !== 'fullscreen' && prev !== 'minimized') {
+        preFullscreenModeRef.current = prev;
+      } else if (prev === 'minimized') {
+        preFullscreenModeRef.current = 'floating';
+      }
+      return 'fullscreen';
+    });
+    setVideoFitMode('cover');
+    revealFsControls();
+    const stageEl = videoStageRef.current;
+    if (stageEl) {
+      try {
+        if (stageEl.requestFullscreen) {
+          await stageEl.requestFullscreen({ navigationUI: 'hide' });
+          nativeFullscreenActiveRef.current = true;
+        } else if (stageEl.webkitRequestFullscreen) {
+          stageEl.webkitRequestFullscreen();
+          nativeFullscreenActiveRef.current = true;
+        } else if (stageEl.msRequestFullscreen) {
+          stageEl.msRequestFullscreen();
+          nativeFullscreenActiveRef.current = true;
+        } else {
+          const activeEl = getDeckEl(activeDeckRef.current);
+          if (activeEl && typeof activeEl.webkitEnterFullscreen === 'function') {
+            activeEl.webkitEnterFullscreen();
+          }
+        }
+      } catch {
+        nativeFullscreenActiveRef.current = false;
+      }
+    }
+  }, [getDeckEl, revealFsControls]);
+
+  const exitFullscreen = useCallback(async () => {
+    if (fsControlsTimerRef.current) {
+      clearTimeout(fsControlsTimerRef.current);
+    }
+    const fsEl = typeof document !== 'undefined'
+      ? (document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement)
+      : null;
+    if (fsEl) {
+      try {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          document.webkitExitFullscreen();
+        } else if (document.msExitFullscreen) {
+          document.msExitFullscreen();
+        }
+      } catch {}
+    }
+    nativeFullscreenActiveRef.current = false;
+    setVideoViewMode(preFullscreenModeRef.current || 'floating');
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (videoViewMode === 'fullscreen') {
+      exitFullscreen();
+    } else {
+      enterFullscreen();
+    }
+  }, [videoViewMode, enterFullscreen, exitFullscreen]);
+
   // Execute smooth crossfade or instantaneous gapless transition onto standby deck
   const executeDeckTransition = useCallback(async (nextSong, { fadeSeconds = 0 } = {}) => {
     if (!nextSong?._id || transitionLockRef.current) return;
@@ -460,8 +559,10 @@ export function PlayerProvider({ children }) {
     setDuration(Number.isFinite(inEl.duration) ? inEl.duration : 0);
     setCurrentTrack(nextSong);
     setVideoNotice('');
-    if (nextSong.mediaType === 'video') {
-      setVideoViewMode((prev) => (prev === 'cinema' ? 'cinema' : 'floating'));
+    if (isVideoMedia(nextSong)) {
+      setVideoViewMode((prev) => (prev === 'minimized' ? 'minimized' : 'fullscreen'));
+      setVideoFitMode('cover');
+      revealFsControls();
     }
 
     getOfflineSongIds().then((ids) => {
@@ -767,11 +868,11 @@ export function PlayerProvider({ children }) {
 
     loadedTrackIdRef.current = null;
     setVideoNotice('');
-    if (song.mediaType === 'video') {
-      setVideoViewMode((prev) => (prev === 'cinema' ? 'cinema' : 'floating'));
+    if (isVideoMedia(song)) {
+      enterFullscreen();
     }
     setCurrentTrack(song);
-  }, [currentTrack, crossfadeSeconds, ensureAudioAnalyser, executeDeckTransition, getDeckEl]);
+  }, [currentTrack, crossfadeSeconds, ensureAudioAnalyser, executeDeckTransition, getDeckEl, enterFullscreen]);
 
   const togglePlay = useCallback(() => {
     const activeEl = getDeckEl(activeDeckRef.current);
@@ -918,7 +1019,72 @@ export function PlayerProvider({ children }) {
     setRepeatMode((prev) => (prev === 'all' ? 'one' : prev === 'one' ? 'off' : 'all'));
   }, []);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const onFsChange = () => {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement;
+      if (fsEl) {
+        nativeFullscreenActiveRef.current = true;
+        setVideoViewMode('fullscreen');
+        revealFsControls();
+      } else if (nativeFullscreenActiveRef.current) {
+        nativeFullscreenActiveRef.current = false;
+        setVideoViewMode((prev) => (prev === 'fullscreen' ? (preFullscreenModeRef.current || 'floating') : prev));
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      if (fsControlsTimerRef.current) clearTimeout(fsControlsTimerRef.current);
+    };
+  }, [revealFsControls]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || videoViewMode !== 'fullscreen') return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        exitFullscreen();
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        exitFullscreen();
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        togglePlay();
+        revealFsControls();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        const el = getDeckEl(activeDeckRef.current);
+        if (el) seek((el.currentTime || 0) + 5);
+        revealFsControls();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const el = getDeckEl(activeDeckRef.current);
+        if (el) seek((el.currentTime || 0) - 5);
+        revealFsControls();
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        toggleMute();
+        revealFsControls();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [videoViewMode, exitFullscreen, togglePlay, seek, toggleMute, getDeckEl, revealFsControls]);
+
   const closePlayer = useCallback(() => {
+    if (videoViewMode === 'fullscreen') {
+      exitFullscreen();
+    }
     cancelCrossfadeAnimation();
     transitionLockRef.current = false;
     preloadedRef.current = null;
@@ -938,7 +1104,7 @@ export function PlayerProvider({ children }) {
     setSleepTimerMinutes(0);
     setSleepTimerRemainingSec(0);
     setSleepTimerNotice('');
-  }, [cancelCrossfadeAnimation, clearDeckMedia]);
+  }, [cancelCrossfadeAnimation, clearDeckMedia, exitFullscreen, videoViewMode]);
 
   // Media Session API for background playback, lock-screen controls & hardware media keys
   useEffect(() => {
@@ -1098,8 +1264,9 @@ export function PlayerProvider({ children }) {
     }
   });
 
-  const isVideoTrack = currentTrack?.mediaType === 'video';
+  const isVideoTrack = isVideoMedia(currentTrack);
   const showVideoStage = Boolean(isVideoTrack && videoViewMode !== 'minimized');
+  const isFullscreenVideo = Boolean(showVideoStage && videoViewMode === 'fullscreen');
   const isCinemaVideo = Boolean(showVideoStage && videoViewMode === 'cinema');
 
   const stageWrapperStyle = !showVideoStage
@@ -1113,33 +1280,54 @@ export function PlayerProvider({ children }) {
         left: '-9999px',
         top: '-9999px'
       }
-    : isCinemaVideo
+    : isFullscreenVideo
       ? {
           position: 'fixed',
-          inset: 0,
-          zIndex: 1040,
-          background: 'rgba(6, 6, 8, 0.94)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          width: '100%',
+          height: '100%',
+          zIndex: 2147483647,
+          background: '#000',
           display: 'flex',
-          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: '20px 20px 104px'
-        }
-      : {
-          position: 'fixed',
-          right: '18px',
-          bottom: playerViewMode === 'mini' ? '194px' : playerViewMode === 'pill' ? '76px' : '94px',
-          width: '356px',
-          maxWidth: 'calc(100vw - 36px)',
-          zIndex: 995,
-          background: '#0e0e11',
-          border: '1px solid #2b322d',
-          borderRadius: '14px',
+          padding: 0,
+          margin: 0,
           overflow: 'hidden',
-          boxShadow: '0 18px 46px rgba(0,0,0,0.78)'
-        };
+          touchAction: 'manipulation'
+        }
+      : isCinemaVideo
+        ? {
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1040,
+            background: 'rgba(6, 6, 8, 0.94)',
+            backdropFilter: 'blur(16px)',
+            WebkitBackdropFilter: 'blur(16px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px 20px 104px'
+          }
+        : {
+            position: 'fixed',
+            right: '18px',
+            bottom: playerViewMode === 'mini' ? '194px' : playerViewMode === 'pill' ? '76px' : '94px',
+            width: '356px',
+            maxWidth: 'calc(100vw - 36px)',
+            zIndex: 995,
+            background: '#0e0e11',
+            border: '1px solid #2b322d',
+            borderRadius: '14px',
+            overflow: 'hidden',
+            boxShadow: '0 18px 46px rgba(0,0,0,0.78)'
+          };
+
+  const activeVideoObjectFit = isFullscreenVideo ? videoFitMode : 'contain';
 
   return (
     <PlayerContext.Provider
@@ -1190,6 +1378,12 @@ export function PlayerProvider({ children }) {
         setPlaybackRate,
         videoViewMode,
         setVideoViewMode,
+        isFullscreenVideo,
+        enterFullscreen,
+        exitFullscreen,
+        toggleFullscreen,
+        videoFitMode,
+        setVideoFitMode,
         videoNotice,
         clearVideoNotice,
         sleepTimerMode,
@@ -1211,8 +1405,15 @@ export function PlayerProvider({ children }) {
       {children}
 
       {/* Dual persistent root media decks (play both audio & video through unified Web Audio EQ + Visualizer) */}
-      <div style={stageWrapperStyle} aria-label={showVideoStage ? 'Video stage' : undefined}>
-        {showVideoStage && (
+      <div
+        ref={videoStageRef}
+        className="smartplay-video-stage"
+        style={stageWrapperStyle}
+        aria-label={showVideoStage ? 'Video stage' : undefined}
+        onMouseMove={isFullscreenVideo ? revealFsControls : undefined}
+        onTouchStart={isFullscreenVideo ? revealFsControls : undefined}
+      >
+        {showVideoStage && !isFullscreenVideo && (
           <div style={{
             width: isCinemaVideo ? 'min(960px, 100%)' : '100%',
             display: 'flex',
@@ -1232,6 +1433,23 @@ export function PlayerProvider({ children }) {
               )}
             </div>
             <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={enterFullscreen}
+                title="Play video in full screen"
+                style={{
+                  padding: '4px 8px',
+                  background: '#1db95422',
+                  color: '#1db954',
+                  border: '1px solid #1db954',
+                  borderRadius: '6px',
+                  fontSize: '11px',
+                  fontWeight: '700',
+                  cursor: 'pointer'
+                }}
+              >
+                ⛶ Fullscreen
+              </button>
               <button
                 type="button"
                 onClick={() => setVideoViewMode(isCinemaVideo ? 'floating' : 'cinema')}
@@ -1270,18 +1488,47 @@ export function PlayerProvider({ children }) {
         )}
 
         <div
-          onClick={showVideoStage ? togglePlay : undefined}
-          style={showVideoStage ? {
-            position: 'relative',
-            width: isCinemaVideo ? 'min(960px, 100%)' : '100%',
-            aspectRatio: '16 / 9',
-            maxHeight: isCinemaVideo ? '72vh' : '210px',
-            background: '#000',
-            borderRadius: isCinemaVideo ? '14px' : 0,
-            overflow: 'hidden',
-            cursor: 'pointer',
-            border: isCinemaVideo ? '1px solid #2b322d' : 'none'
-          } : { width: '1px', height: '1px' }}
+          onClick={
+            showVideoStage
+              ? () => {
+                  if (isFullscreenVideo) {
+                    if (!showFsControls) {
+                      revealFsControls();
+                    } else {
+                      togglePlay();
+                      revealFsControls();
+                    }
+                  } else {
+                    togglePlay();
+                  }
+                }
+              : undefined
+          }
+          onDoubleClick={showVideoStage ? toggleFullscreen : undefined}
+          style={
+            isFullscreenVideo
+              ? {
+                  position: 'relative',
+                  width: '100%',
+                  height: '100%',
+                  background: '#000',
+                  overflow: 'hidden',
+                  cursor: showFsControls ? 'pointer' : 'none'
+                }
+              : showVideoStage
+                ? {
+                    position: 'relative',
+                    width: isCinemaVideo ? 'min(960px, 100%)' : '100%',
+                    aspectRatio: '16 / 9',
+                    maxHeight: isCinemaVideo ? '72vh' : '210px',
+                    background: '#000',
+                    borderRadius: isCinemaVideo ? '14px' : 0,
+                    overflow: 'hidden',
+                    cursor: 'pointer',
+                    border: isCinemaVideo ? '1px solid #2b322d' : 'none'
+                  }
+                : { width: '1px', height: '1px' }
+          }
         >
           <video
             ref={deckARef}
@@ -1291,7 +1538,15 @@ export function PlayerProvider({ children }) {
             {...makeDeckHandlers('A')}
             style={
               showVideoStage && activeDeckState === 'A'
-                ? { width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#000' }
+                ? {
+                    position: isFullscreenVideo ? 'absolute' : 'relative',
+                    inset: isFullscreenVideo ? 0 : undefined,
+                    width: '100%',
+                    height: '100%',
+                    objectFit: activeVideoObjectFit,
+                    display: 'block',
+                    background: '#000'
+                  }
                 : { display: 'none' }
             }
           />
@@ -1303,14 +1558,243 @@ export function PlayerProvider({ children }) {
             {...makeDeckHandlers('B')}
             style={
               showVideoStage && activeDeckState === 'B'
-                ? { width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#000' }
+                ? {
+                    position: isFullscreenVideo ? 'absolute' : 'relative',
+                    inset: isFullscreenVideo ? 0 : undefined,
+                    width: '100%',
+                    height: '100%',
+                    objectFit: activeVideoObjectFit,
+                    display: 'block',
+                    background: '#000'
+                  }
                 : { display: 'none' }
             }
           />
+
+          {/* Fullscreen HUD Overlay (Top title/exit + Center play/pause + Bottom scrubber & transport) */}
+          {isFullscreenVideo && (
+            <>
+              {/* Top Bar */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  padding: 'max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left))',
+                  background: 'linear-gradient(to bottom, rgba(0,0,0,0.82), rgba(0,0,0,0))',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  opacity: showFsControls || !isPlaying ? 1 : 0,
+                  pointerEvents: showFsControls || !isPlaying ? 'auto' : 'none',
+                  transition: 'opacity 0.25s ease',
+                  zIndex: 3
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: '16px', fontWeight: '700', color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {currentTrack?.title}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#ccc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {currentTrack?.artistName || 'SmartPlay Video'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVideoFitMode((prev) => (prev === 'cover' ? 'contain' : 'cover'));
+                      revealFsControls();
+                    }}
+                    title={videoFitMode === 'cover' ? 'Switch to uncropped Fit mode' : 'Fill entire screen'}
+                    style={{
+                      padding: '8px 12px',
+                      background: 'rgba(20, 20, 24, 0.8)',
+                      color: '#fff',
+                      border: '1px solid rgba(255,255,255,0.28)',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      fontWeight: '600',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {videoFitMode === 'cover' ? '◫ Fit' : '⛶ Fill Screen'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exitFullscreen}
+                    title="Exit Fullscreen (Esc)"
+                    style={{
+                      padding: '8px 14px',
+                      background: 'rgba(29, 185, 84, 0.92)',
+                      color: '#000',
+                      border: 'none',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      fontWeight: '700',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ✕ Exit Fullscreen
+                  </button>
+                </div>
+              </div>
+
+              {/* Center Play/Pause Button (always easy to tap on Android phones when paused or controls visible) */}
+              {(showFsControls || !isPlaying) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlay();
+                    revealFsControls();
+                  }}
+                  aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                  style={{
+                    position: 'absolute',
+                    top: '50%',
+                    left: '50%',
+                    transform: 'translate(-50%, -50%)',
+                    width: '68px',
+                    height: '68px',
+                    borderRadius: '50%',
+                    background: 'rgba(0, 0, 0, 0.62)',
+                    border: '2px solid rgba(255, 255, 255, 0.78)',
+                    color: '#fff',
+                    fontSize: '28px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    zIndex: 3,
+                    backdropFilter: 'blur(6px)',
+                    WebkitBackdropFilter: 'blur(6px)'
+                  }}
+                >
+                  {isPlaying ? '⏸' : '▶'}
+                </button>
+              )}
+
+              {/* Bottom Bar */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  padding: '28px max(16px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))',
+                  background: 'linear-gradient(to top, rgba(0,0,0,0.88), rgba(0,0,0,0))',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  opacity: showFsControls || !isPlaying ? 1 : 0,
+                  pointerEvents: showFsControls || !isPlaying ? 'auto' : 'none',
+                  transition: 'opacity 0.25s ease',
+                  zIndex: 3
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span style={{ fontSize: '12px', color: '#ddd', fontFamily: 'monospace', minWidth: '40px' }}>
+                    {formatVideoTime(currentTime)}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration || 0}
+                    step={0.5}
+                    value={Math.min(currentTime, duration || 0)}
+                    onChange={(e) => {
+                      seek(parseFloat(e.target.value));
+                      revealFsControls();
+                    }}
+                    aria-label="Fullscreen video seek"
+                    style={{
+                      flex: 1,
+                      accentColor: '#1db954',
+                      height: '6px',
+                      padding: 0,
+                      border: 'none',
+                      background: 'rgba(255,255,255,0.28)',
+                      cursor: 'pointer'
+                    }}
+                  />
+                  <span style={{ fontSize: '12px', color: '#ddd', fontFamily: 'monospace', minWidth: '40px', textAlign: 'right' }}>
+                    {formatVideoTime(duration)}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <button
+                      type="button"
+                      onClick={() => { prevTrack(); revealFsControls(); }}
+                      title="Previous"
+                      style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: '8px', padding: '7px 12px', fontSize: '16px', cursor: 'pointer' }}
+                    >
+                      ⏮
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { togglePlay(); revealFsControls(); }}
+                      title={isPlaying ? 'Pause' : 'Play'}
+                      style={{ background: '#1db954', border: 'none', color: '#000', borderRadius: '999px', padding: '8px 18px', fontSize: '15px', fontWeight: '700', cursor: 'pointer' }}
+                    >
+                      {isPlaying ? '⏸ Pause' : '▶ Play'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { nextTrack(false); revealFsControls(); }}
+                      title="Next"
+                      style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: '8px', padding: '7px 12px', fontSize: '16px', cursor: 'pointer' }}
+                    >
+                      ⏭
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <button
+                      type="button"
+                      onClick={() => { toggleMute(); revealFsControls(); }}
+                      title={isMuted ? 'Unmute' : 'Mute'}
+                      style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: '8px', padding: '7px 10px', fontSize: '15px', cursor: 'pointer' }}
+                    >
+                      {isMuted || volume === 0 ? '🔇' : volume < 0.5 ? '🔉' : '🔊'}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => {
+                        setVolume(parseFloat(e.target.value));
+                        revealFsControls();
+                      }}
+                      aria-label="Fullscreen volume"
+                      style={{ width: '76px', accentColor: '#1db954', height: '4px', padding: 0, border: 'none', background: 'rgba(255,255,255,0.28)', cursor: 'pointer' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={exitFullscreen}
+                      title="Exit Fullscreen"
+                      style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.24)', color: '#fff', borderRadius: '8px', padding: '7px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                    >
+                      ⤡ Exit
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
           {showVideoStage && videoNotice && (
             <div style={{
               position: 'absolute',
-              bottom: '8px',
+              bottom: isFullscreenVideo ? '96px' : '8px',
               left: '8px',
               right: '8px',
               background: 'rgba(15,15,18,0.86)',
@@ -1318,7 +1802,8 @@ export function PlayerProvider({ children }) {
               fontSize: '11px',
               padding: '5px 8px',
               borderRadius: '6px',
-              textAlign: 'center'
+              textAlign: 'center',
+              zIndex: 4
             }}>
               {videoNotice}
             </div>

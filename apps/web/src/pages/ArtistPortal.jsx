@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -64,8 +64,13 @@ export default function ArtistPortal() {
   const [loadingSubs, setLoadingSubs] = useState(true);
   const [queuedUploads, setQueuedUploads] = useState(() => getQueuedUploadItems());
 
+  const [searchParams] = useSearchParams();
+  const initialType = ['audio', 'video', 'podcast'].includes(searchParams.get('type'))
+    ? searchParams.get('type')
+    : 'audio';
+
   // Upload form state
-  const [mediaType, setMediaType] = useState('audio');
+  const [mediaType, setMediaType] = useState(initialType);
   const [title, setTitle] = useState('');
   const [artistName, setArtistName] = useState(() => user?.username || '');
   const [genre, setGenre] = useState('chill');
@@ -99,6 +104,13 @@ export default function ArtistPortal() {
   const audioInputRef = useRef(null);
   const coverInputRef = useRef(null);
   const submittingRef = useRef(false);
+
+  useEffect(() => {
+    const t = searchParams.get('type');
+    if (t && ['audio', 'video', 'podcast'].includes(t)) {
+      setMediaType(t);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (user?.username && !artistName) {

@@ -4,3 +4,22 @@ a { color: #1db954; text-decoration: none; }
 button { cursor: pointer; }
 input { padding: 12px; border-radius: 8px; border: 1px solid #333; background: #1a1a1a; color: #fff; font-size: 14px; width: 100%; }
 input:focus { outline: none; border-color: #1db954; }
+
+.smartplay-video-stage:fullscreen,
+.smartplay-video-stage:-webkit-full-screen {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #000 !important;
+}
+
+.smartplay-video-stage:fullscreen video,
+.smartplay-video-stage:-webkit-full-screen video {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+}

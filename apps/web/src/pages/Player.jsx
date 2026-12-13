@@ -24,6 +24,8 @@ export default function Player() {
     setPlaybackRate,
     videoViewMode,
     setVideoViewMode,
+    isFullscreenVideo,
+    toggleFullscreen,
     playTrack,
     togglePlay,
     nextTrack,
@@ -66,7 +68,10 @@ export default function Player() {
   }, [id, sharedTitle, sharedArtist]);
 
   const activeSong = currentTrack?._id === song?._id ? currentTrack : song;
-  const isVideo = activeSong?.mediaType === 'video';
+  const isVideo =
+    activeSong?.mediaType === 'video' ||
+    String(activeSong?.mimeType || '').toLowerCase().startsWith('video/') ||
+    /\.(mp4|m4v|mov|webm|mkv|avi|ogv|3gp)(\?|$)/i.test(String(activeSong?.fileUrl || activeSong?.fileName || ''));
   const isPodcast = activeSong?.mediaType === 'podcast';
 
   return (
@@ -97,7 +102,23 @@ export default function Player() {
       )}
 
       {isVideo && (
-        <div style={{ marginBottom: '16px', display: 'flex', justifyContent: 'center', gap: '8px' }}>
+        <div style={{ marginBottom: '16px', display: 'flex', justifyContent: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            style={{
+              padding: '8px 18px',
+              background: '#1db954',
+              color: '#000',
+              border: 'none',
+              borderRadius: '20px',
+              fontSize: '13px',
+              fontWeight: '700',
+              cursor: 'pointer'
+            }}
+          >
+            {isFullscreenVideo ? '✕ Exit Fullscreen' : '⛶ Play Fullscreen'}
+          </button>
           <button
             type="button"
             onClick={() => setVideoViewMode(videoViewMode === 'cinema' ? 'floating' : 'cinema')}
