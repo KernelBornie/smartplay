@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import { usePlayer } from '../context/PlayerContext';
 import { getCachedCatalog, getLocalSongs, downloadSongFile } from '../services/offlineStore';
@@ -9,9 +9,11 @@ import EqualizerPanel from '../components/EqualizerPanel';
 import LiveLyricsPanel from '../components/LiveLyricsPanel';
 import SleepTimerPanel from '../components/SleepTimerPanel';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
+import ShareModal from '../components/ShareModal';
 
 export default function Player() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
   const {
     currentTrack,
     isPlaying,
@@ -25,13 +27,21 @@ export default function Player() {
   } = usePlayer();
   const [song, setSong] = useState(null);
   const [playlistTarget, setPlaylistTarget] = useState(null);
+  const [shareTarget, setShareTarget] = useState(null);
+
+  const sharedTitle = searchParams.get('title');
+  const sharedArtist = searchParams.get('artist');
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       const localSongs = getLocalSongs();
       const catalog = [...localSongs, ...getCachedCatalog()];
-      let found = catalog.find(s => s._id === id) || { _id: id, title: 'Track', artistName: '' };
+      let found = catalog.find(s => s._id === id) || {
+        _id: id,
+        title: sharedTitle || 'Track',
+        artistName: sharedArtist || ''
+      };
       if (!String(id).startsWith('local_')) {
         try {
           const res = await api.get(`/api/music/songs/${id}`);
@@ -48,7 +58,7 @@ export default function Player() {
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, sharedTitle, sharedArtist]);
 
   const activeSong = currentTrack?._id === song?._id ? currentTrack : song;
 
@@ -105,13 +115,22 @@ export default function Player() {
           ⬇ Download
         </button>
         {activeSong && (
-          <button
-            type="button"
-            onClick={() => setPlaylistTarget(activeSong)}
-            style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontWeight: 'bold' }}
-          >
-            ＋ Add to Playlist
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => setPlaylistTarget(activeSong)}
+              style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontWeight: 'bold' }}
+            >
+              ＋ Add to Playlist
+            </button>
+            <button
+              type="button"
+              onClick={() => setShareTarget(activeSong)}
+              style={{ padding: '10px 16px', background: '#222', color: '#1db954', border: '1px solid #1db95455', borderRadius: '8px', fontWeight: 'bold' }}
+            >
+              🔗 Share Track
+            </button>
+          </>
         )}
         <Link to="/library" style={{ color: '#1db954' }}>← Back to Library</Link>
       </div>
@@ -126,6 +145,14 @@ export default function Player() {
         <AddToPlaylistModal
           song={playlistTarget}
           onClose={() => setPlaylistTarget(null)}
+        />
+      )}
+
+      {shareTarget && (
+        <ShareModal
+          item={shareTarget}
+          type="track"
+          onClose={() => setShareTarget(null)}
         />
       )}
     </div>

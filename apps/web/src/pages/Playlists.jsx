@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -24,7 +25,9 @@ import {
   removeSongFromPlaylist,
   reorderPlaylistSongs
 } from '../services/playlistStore';
+import { decodeSharedPlaylistParam } from '../services/shareService';
 import SearchBar from '../components/SearchBar';
+import ShareModal from '../components/ShareModal';
 import { resolveAssetUrl } from '../config';
 
 function formatPlaylistDuration(songs = []) {
@@ -41,6 +44,7 @@ function formatPlaylistDuration(songs = []) {
 export default function Playlists() {
   const { user } = useAuth();
   const { currentTrack, isPlaying, playTrack } = usePlayer();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [playlists, setPlaylists] = useState(() => getPlaylists());
   const [onlineSongs, setOnlineSongs] = useState(() => getCachedCatalog());
@@ -63,6 +67,8 @@ export default function Playlists() {
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [cachingPlaylist, setCachingPlaylist] = useState(false);
   const [notice, setNotice] = useState('');
+  const [shareTarget, setShareTarget] = useState(null);
+  const [sharedPreviewPlaylist, setSharedPreviewPlaylist] = useState(null);
 
   const [addSearch, setAddSearch] = useState('');
   const [addSourceFilter, setAddSourceFilter] = useState('all'); // 'all' | 'downloaded' | 'streamed' | 'online' | 'local'
@@ -137,6 +143,41 @@ export default function Playlists() {
       window.removeEventListener('smartplay:listening-history-updated', onHistoryChanged);
     };
   }, [loadSources]);
+
+  const sharedParamId = searchParams.get('shared');
+  const sharedParamData = searchParams.get('shareData');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!sharedParamId && !sharedParamData) {
+      setSharedPreviewPlaylist(null);
+      return undefined;
+    }
+
+    (async () => {
+      let resolved = null;
+      if (sharedParamId && (typeof navigator === 'undefined' || navigator.onLine)) {
+        try {
+          const res = await api.get(`/api/music/songs/playlists/shared/${encodeURIComponent(sharedParamId)}`, {
+            _skipOfflineFallback: true
+          });
+          if (res.data?.data?.name) {
+            resolved = res.data.data;
+          }
+        } catch {}
+      }
+      if (!resolved && sharedParamData) {
+        resolved = decodeSharedPlaylistParam(sharedParamData);
+      }
+      if (!cancelled) {
+        setSharedPreviewPlaylist(resolved);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sharedParamId, sharedParamData]);
 
   const selectedPlaylist = useMemo(
     () => playlists.find((pl) => pl.id === selectedId) || null,
@@ -334,6 +375,26 @@ export default function Playlists() {
     }
   };
 
+  const clearSharedQuery = () => {
+    setSharedPreviewPlaylist(null);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('shared');
+    nextParams.delete('shareData');
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const handleImportSharedPlaylist = () => {
+    if (!sharedPreviewPlaylist) return;
+    const created = createPlaylist({
+      name: sharedPreviewPlaylist.name,
+      description: sharedPreviewPlaylist.description,
+      songs: sharedPreviewPlaylist.songs || []
+    });
+    refreshPlaylists(created.id);
+    setNotice(`Saved shared playlist "${created.name}" (${created.songs.length} tracks) to your library.`);
+    clearSharedQuery();
+  };
+
   return (
     <div style={{ color: '#fff', maxWidth: '1120px', margin: '0 auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
@@ -378,6 +439,95 @@ export default function Playlists() {
         }}>
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice('')} style={{ background: 'none', border: 'none', color: '#1db954', cursor: 'pointer' }}>✕</button>
+        </div>
+      )}
+
+      {sharedPreviewPlaylist && (
+        <div style={{
+          background: 'linear-gradient(135deg, rgba(29, 185, 84, 0.14), rgba(18, 18, 22, 0.96))',
+          border: '1px solid #1db95466',
+          borderRadius: '14px',
+          padding: '18px 20px',
+          marginBottom: '20px'
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
+            <div>
+              <span style={{
+                display: 'inline-block',
+                fontSize: '10px',
+                fontWeight: '800',
+                letterSpacing: '0.5px',
+                color: '#1db954',
+                background: 'rgba(29,185,84,0.16)',
+                border: '1px solid #1db95455',
+                borderRadius: '10px',
+                padding: '2px 8px',
+                marginBottom: '6px'
+              }}>
+                📩 SHARED PLAYLIST
+              </span>
+              <h3 style={{ margin: 0, fontSize: '20px' }}>{sharedPreviewPlaylist.name}</h3>
+              {sharedPreviewPlaylist.description && (
+                <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#bbb' }}>{sharedPreviewPlaylist.description}</p>
+              )}
+              <div style={{ fontSize: '12px', color: '#1db954', marginTop: '4px' }}>
+                {(sharedPreviewPlaylist.songs || []).length} tracks · {formatPlaylistDuration(sharedPreviewPlaylist.songs || [])}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {(sharedPreviewPlaylist.songs || []).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handlePlayPlaylist(sharedPreviewPlaylist, 0)}
+                  style={{ padding: '8px 14px', background: '#1db954', color: '#000', border: 'none', borderRadius: '18px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}
+                >
+                  ▶ Play All
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleImportSharedPlaylist}
+                style={{ padding: '8px 14px', background: '#222', color: '#fff', border: '1px solid #1db954', borderRadius: '18px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}
+              >
+                ＋ Save to My Playlists
+              </button>
+              <button
+                type="button"
+                onClick={clearSharedQuery}
+                style={{ padding: '8px 12px', background: 'transparent', color: '#aaa', border: '1px solid #333', borderRadius: '18px', fontSize: '12px', cursor: 'pointer' }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+
+          {(sharedPreviewPlaylist.songs || []).length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px' }}>
+              {(sharedPreviewPlaylist.songs || []).slice(0, 8).map((s, idx) => (
+                <button
+                  key={`${s._id}_${idx}`}
+                  type="button"
+                  onClick={() => handlePlayPlaylist(sharedPreviewPlaylist, idx)}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '8px',
+                    background: '#161616',
+                    border: '1px solid #2c2c2c',
+                    color: '#ddd',
+                    fontSize: '12px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  ▶ {s.title} — <span style={{ color: '#888' }}>{s.artistName || 'Artist'}</span>
+                </button>
+              ))}
+              {(sharedPreviewPlaylist.songs || []).length > 8 && (
+                <span style={{ alignSelf: 'center', fontSize: '12px', color: '#888' }}>
+                  +{(sharedPreviewPlaylist.songs || []).length - 8} more
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -629,6 +779,13 @@ export default function Playlists() {
                     )}
                     <button
                       type="button"
+                      onClick={() => setShareTarget(selectedPlaylist)}
+                      style={{ padding: '8px 12px', background: '#222', color: '#1db954', border: '1px solid #1db95455', borderRadius: '8px', fontSize: '13px', fontWeight: '600', cursor: 'pointer' }}
+                    >
+                      🔗 Share
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleDuplicate(selectedPlaylist)}
                       style={{ padding: '8px 12px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '13px', cursor: 'pointer' }}
                     >
@@ -861,6 +1018,8 @@ export default function Playlists() {
           )}
         </div>
       )}
+
+      <ShareModal item={shareTarget} type="playlist" onClose={() => setShareTarget(null)} />
     </div>
   );
 }

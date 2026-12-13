@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { usePlayer } from '../context/PlayerContext';
+import AudioSettingsCard from './AudioSettingsCard';
 
 function formatGain(val) {
   const num = Number(val) || 0;
@@ -21,6 +22,7 @@ export default function EqualizerPanel({ variant = 'inline', onClose, bottom = '
     resetEq
   } = usePlayer();
 
+  const [activeTab, setActiveTab] = useState('eq'); // 'eq' | 'audio'
   const presetNames = Object.keys(eqPresets);
   const isPopover = variant === 'popover';
 
@@ -134,6 +136,41 @@ export default function EqualizerPanel({ variant = 'inline', onClose, bottom = '
           )}
         </div>
       </div>
+
+      {/* Mode Switcher: Equalizer vs Audio Settings */}
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
+        {[
+          { id: 'eq', label: '🎚 Equalizer' },
+          { id: 'audio', label: '🎛 Audio Settings' }
+        ].map((tab) => {
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              style={{
+                flex: 1,
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border: active ? '1px solid #1db954' : '1px solid #2e2e2e',
+                background: active ? '#1db95422' : '#1a1a1a',
+                color: active ? '#1db954' : '#ccc',
+                fontSize: '12px',
+                fontWeight: '700',
+                cursor: 'pointer'
+              }}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'audio' ? (
+        <AudioSettingsCard compact />
+      ) : (
+        <>
 
       {/* Preset Profile Selector */}
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '12px' }}>
@@ -286,6 +323,8 @@ export default function EqualizerPanel({ variant = 'inline', onClose, bottom = '
           );
         })}
       </div>
+        </>
+      )}
     </div>
   );
 }

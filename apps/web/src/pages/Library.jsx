@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import SearchBar from '../components/SearchBar';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
+import ShareModal from '../components/ShareModal';
 import OfflineDownloadManager from '../components/OfflineDownloadManager';
 import { resolveAssetUrl } from '../config';
 import {
@@ -36,6 +37,7 @@ export default function Library({ initialTab = 'all' }) {
   const [activeTab, setActiveTab] = useState(initialTab); // 'all' | 'device' | 'offline' | 'downloads'
   const [searchQuery, setSearchQuery] = useState('');
   const [playlistTarget, setPlaylistTarget] = useState(null);
+  const [shareTarget, setShareTarget] = useState(null);
   const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
   const [retryingQueue, setRetryingQueue] = useState(false);
 
@@ -573,6 +575,21 @@ export default function Library({ initialTab = 'all' }) {
                 </div>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                   <button
+                    type="button"
+                    onClick={() => setShareTarget(song)}
+                    style={{
+                      padding: '8px 12px',
+                      background: '#222',
+                      color: '#1db954',
+                      border: '1px solid #1db95455',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      fontSize: '13px'
+                    }}
+                  >
+                    🔗 Share
+                  </button>
+                  <button
                     onClick={() => setPlaylistTarget(song)}
                     style={{
                       padding: '8px 12px',
@@ -639,6 +656,7 @@ export default function Library({ initialTab = 'all' }) {
       )}
 
       <AddToPlaylistModal song={playlistTarget} onClose={() => setPlaylistTarget(null)} />
+      <ShareModal item={shareTarget} type="track" onClose={() => setShareTarget(null)} />
     </div>
   );
 }

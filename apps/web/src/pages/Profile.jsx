@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { resolveAssetUrl } from '../config';
 import { ProfilePictureDialog } from '../components/AdminPanels';
 import ListeningStatsPanel from '../components/ListeningStatsPanel';
+import AudioSettingsCard from '../components/AudioSettingsCard';
 
 export default function Profile() {
   const { user, updateSessionUser } = useAuth();
@@ -263,7 +264,10 @@ export default function Profile() {
           </div>
         </div>
       )}
-      <div style={{ marginTop: '32px' }}>
+      <div style={{ marginTop: '28px' }}>
+        <AudioSettingsCard />
+      </div>
+      <div style={{ marginTop: '28px' }}>
         <ListeningStatsPanel />
       </div>
     </div>

@@ -17,8 +17,10 @@ const PlayerContext = createContext(null);
 
 const EQ_STORAGE_KEY = 'smartplay_eq_v1';
 const PLAYER_VIEW_MODE_KEY = 'smartplay_player_view_mode_v1';
+const AUDIO_SETTINGS_KEY = 'smartplay_audio_settings_v1';
 
 export const SLEEP_TIMER_PRESETS = [5, 15, 30, 45, 60];
+export const CROSSFADE_PRESETS = [0, 2, 4, 6, 8, 12];
 
 function loadInitialPlayerViewMode() {
   try {
@@ -26,6 +28,19 @@ function loadInitialPlayerViewMode() {
     if (saved === 'bar' || saved === 'mini' || saved === 'pill') return saved;
   } catch {}
   return 'bar';
+}
+
+function loadInitialAudioSettings() {
+  try {
+    const raw = localStorage.getItem(AUDIO_SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const crossfadeSeconds = Math.max(0, Math.min(12, Math.round(Number(parsed?.crossfadeSeconds) || 0)));
+      const gaplessEnabled = parsed?.gaplessEnabled !== false;
+      return { crossfadeSeconds, gaplessEnabled };
+    }
+  } catch {}
+  return { crossfadeSeconds: 0, gaplessEnabled: true };
 }
 
 export const EQ_BANDS = [
@@ -61,11 +76,19 @@ function loadInitialEqState() {
 }
 
 export function PlayerProvider({ children }) {
-  const audioRef = useRef(null);
-  const objectUrlRef = useRef(null);
+  // Dual-deck audio refs for smooth crossfading & gapless playback
+  const deckARef = useRef(null);
+  const deckBRef = useRef(null);
+  const activeDeckRef = useRef('A'); // 'A' | 'B'
+  const deckObjectUrlsRef = useRef({ A: null, B: null });
+  const preloadedRef = useRef(null); // { songId, url, isObjectUrl, offlineReady, deck }
+  const transitionLockRef = useRef(false);
+  const crossfadeRafRef = useRef(null);
   const loadedTrackIdRef = useRef(null);
+
   const audioCtxRef = useRef(null);
-  const sourceNodeRef = useRef(null);
+  const sourceNodesRef = useRef({ A: null, B: null });
+  const gainNodesRef = useRef({ A: null, B: null });
   const analyserNodeRef = useRef(null);
   const filtersRef = useRef([]);
 
@@ -75,6 +98,11 @@ export function PlayerProvider({ children }) {
   const [eqGains, setEqGains] = useState(initialEq.gains);
   const eqEnabledRef = useRef(initialEq.enabled);
   const eqGainsRef = useRef(initialEq.gains);
+
+  const [initialAudioSettings] = useState(() => loadInitialAudioSettings());
+  const [crossfadeSeconds, setCrossfadeSecondsState] = useState(initialAudioSettings.crossfadeSeconds);
+  const [gaplessEnabled, setGaplessEnabledState] = useState(initialAudioSettings.gaplessEnabled);
+  const [isCrossfading, setIsCrossfading] = useState(false);
 
   const [queue, setQueue] = useState(() => getCachedCatalog());
   const [currentTrack, setCurrentTrack] = useState(null);
@@ -97,6 +125,53 @@ export function PlayerProvider({ children }) {
   const [sleepTimerMinutes, setSleepTimerMinutes] = useState(0);
   const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState(0);
   const [sleepTimerNotice, setSleepTimerNotice] = useState('');
+
+  const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
+  volumeRef.current = volume;
+  isMutedRef.current = isMuted;
+
+  const getDeckEl = useCallback((deck) => (deck === 'A' ? deckARef.current : deckBRef.current), []);
+  const getStandbyDeck = useCallback((deck = activeDeckRef.current) => (deck === 'A' ? 'B' : 'A'), []);
+
+  const setDeckLevel = useCallback((deck, mixLevel) => {
+    const clamped = Math.max(0, Math.min(1, Number(mixLevel) || 0));
+    const el = getDeckEl(deck);
+    const masterVol = isMutedRef.current ? 0 : volumeRef.current;
+    if (el) {
+      el.volume = masterVol * clamped;
+    }
+    const gainNode = gainNodesRef.current[deck];
+    const ctx = audioCtxRef.current;
+    if (gainNode && ctx) {
+      try {
+        gainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.015);
+      } catch {
+        gainNode.gain.value = clamped;
+      }
+    }
+  }, [getDeckEl]);
+
+  const cancelCrossfadeAnimation = useCallback(() => {
+    if (crossfadeRafRef.current) {
+      cancelAnimationFrame(crossfadeRafRef.current);
+      crossfadeRafRef.current = null;
+    }
+    setIsCrossfading(false);
+  }, []);
+
+  const clearDeckMedia = useCallback((deck) => {
+    const el = getDeckEl(deck);
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    if (deckObjectUrlsRef.current[deck]) {
+      URL.revokeObjectURL(deckObjectUrlsRef.current[deck]);
+      deckObjectUrlsRef.current[deck] = null;
+    }
+  }, [getDeckEl]);
 
   const syncFilterNodes = useCallback((enabled, gains) => {
     const ctx = audioCtxRef.current;
@@ -126,6 +201,24 @@ export function PlayerProvider({ children }) {
       }));
     } catch {}
   }, [eqEnabled, eqPreset, eqGains, syncFilterNodes]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify({
+        crossfadeSeconds,
+        gaplessEnabled
+      }));
+    } catch {}
+  }, [crossfadeSeconds, gaplessEnabled]);
+
+  const setCrossfadeSeconds = useCallback((seconds) => {
+    const clamped = Math.max(0, Math.min(12, Math.round(Number(seconds) || 0)));
+    setCrossfadeSecondsState(clamped);
+  }, []);
+
+  const setGaplessEnabled = useCallback((next) => {
+    setGaplessEnabledState((prev) => (typeof next === 'function' ? next(prev) : Boolean(next)));
+  }, []);
 
   const setEqEnabled = useCallback((next) => {
     setEqEnabledState((prev) => (typeof next === 'function' ? next(prev) : Boolean(next)));
@@ -160,8 +253,9 @@ export function PlayerProvider({ children }) {
   }, []);
 
   const ensureAudioAnalyser = useCallback(async () => {
-    const audioEl = audioRef.current;
-    if (!audioEl || typeof window === 'undefined') return null;
+    const elA = deckARef.current;
+    const elB = deckBRef.current;
+    if (!elA || !elB || typeof window === 'undefined') return null;
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
@@ -176,8 +270,7 @@ export function PlayerProvider({ children }) {
         await ctx.resume().catch(() => {});
       }
 
-      // Only wire createMediaElementSource once AudioContext is running so suspended contexts never mute audio
-      if (ctx.state === 'running' && !sourceNodeRef.current) {
+      if (ctx.state === 'running' && !sourceNodesRef.current.A) {
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
         analyser.smoothingTimeConstant = 0.82;
@@ -195,17 +288,29 @@ export function PlayerProvider({ children }) {
           return filter;
         });
 
-        const source = ctx.createMediaElementSource(audioEl);
-        let prevNode = source;
-        for (const filter of filters) {
-          prevNode.connect(filter);
-          prevNode = filter;
+        let prevNode = filters[0];
+        for (let i = 1; i < filters.length; i += 1) {
+          prevNode.connect(filters[i]);
+          prevNode = filters[i];
         }
         prevNode.connect(analyser);
         analyser.connect(ctx.destination);
 
+        const gainA = ctx.createGain();
+        const gainB = ctx.createGain();
+        gainA.gain.value = activeDeckRef.current === 'A' ? 1 : 0;
+        gainB.gain.value = activeDeckRef.current === 'B' ? 1 : 0;
+
+        const sourceA = ctx.createMediaElementSource(elA);
+        const sourceB = ctx.createMediaElementSource(elB);
+        sourceA.connect(gainA);
+        sourceB.connect(gainB);
+        gainA.connect(filters[0]);
+        gainB.connect(filters[0]);
+
         filtersRef.current = filters;
-        sourceNodeRef.current = source;
+        sourceNodesRef.current = { A: sourceA, B: sourceB };
+        gainNodesRef.current = { A: gainA, B: gainB };
         analyserNodeRef.current = analyser;
         setAnalyserNode(analyser);
       }
@@ -220,7 +325,193 @@ export function PlayerProvider({ children }) {
     ? queue.findIndex((s) => s._id === currentTrack._id)
     : -1;
 
-  // Load and start playing whenever currentTrack changes
+  const getUpcomingIndex = useCallback((autoTriggered = false) => {
+    if (!queue.length) return -1;
+    if (autoTriggered && repeatMode === 'one') return currentIndex;
+    if (isShuffle && queue.length > 1) {
+      let idx;
+      do {
+        idx = Math.floor(Math.random() * queue.length);
+      } while (idx === currentIndex);
+      return idx;
+    }
+    const nextIdx = currentIndex + 1;
+    if (nextIdx >= queue.length) {
+      if (autoTriggered && repeatMode === 'off') return -1;
+      return 0;
+    }
+    return nextIdx;
+  }, [queue, currentIndex, isShuffle, repeatMode]);
+
+  // Preload upcoming track into standby deck for gapless & crossfade transitions
+  const preloadNextTrack = useCallback(async () => {
+    if (!currentTrack?._id || (!gaplessEnabled && crossfadeSeconds <= 0)) return;
+    if (repeatMode === 'one' || sleepTimerMode === 'end_of_track') return;
+
+    const nextIdx = getUpcomingIndex(true);
+    if (nextIdx < 0 || !queue[nextIdx]?._id) return;
+    const nextSong = queue[nextIdx];
+    if (nextSong._id === currentTrack._id) return;
+
+    const standbyDeck = getStandbyDeck();
+    if (preloadedRef.current?.songId === nextSong._id && preloadedRef.current?.deck === standbyDeck) {
+      return;
+    }
+
+    const resolved = await resolvePlayableUrl(nextSong);
+    if (!resolved) return;
+
+    // Only apply if currentTrack hasn't changed while resolving
+    if (loadedTrackIdRef.current !== currentTrack._id) {
+      if (resolved.isObjectUrl) URL.revokeObjectURL(resolved.url);
+      return;
+    }
+
+    const standbyEl = getDeckEl(standbyDeck);
+    if (!standbyEl) return;
+
+    if (deckObjectUrlsRef.current[standbyDeck]) {
+      URL.revokeObjectURL(deckObjectUrlsRef.current[standbyDeck]);
+      deckObjectUrlsRef.current[standbyDeck] = null;
+    }
+    if (resolved.isObjectUrl) {
+      deckObjectUrlsRef.current[standbyDeck] = resolved.url;
+    }
+
+    standbyEl.pause();
+    standbyEl.src = resolved.url;
+    standbyEl.preload = 'auto';
+    setDeckLevel(standbyDeck, 0);
+    standbyEl.load();
+
+    preloadedRef.current = {
+      songId: nextSong._id,
+      url: resolved.url,
+      isObjectUrl: resolved.isObjectUrl,
+      offlineReady: resolved.offlineReady,
+      deck: standbyDeck
+    };
+  }, [
+    currentTrack,
+    gaplessEnabled,
+    crossfadeSeconds,
+    repeatMode,
+    sleepTimerMode,
+    getUpcomingIndex,
+    queue,
+    getStandbyDeck,
+    getDeckEl,
+    setDeckLevel
+  ]);
+
+  // Execute smooth crossfade or instantaneous gapless transition onto standby deck
+  const executeDeckTransition = useCallback(async (nextSong, { fadeSeconds = 0 } = {}) => {
+    if (!nextSong?._id || transitionLockRef.current) return;
+    transitionLockRef.current = true;
+    cancelCrossfadeAnimation();
+
+    const outDeck = activeDeckRef.current;
+    const inDeck = getStandbyDeck(outDeck);
+    const outEl = getDeckEl(outDeck);
+    const inEl = getDeckEl(inDeck);
+    if (!inEl) {
+      transitionLockRef.current = false;
+      return;
+    }
+
+    let resolved = null;
+    if (preloadedRef.current?.songId === nextSong._id && preloadedRef.current?.deck === inDeck) {
+      resolved = preloadedRef.current;
+    } else {
+      resolved = await resolvePlayableUrl(nextSong);
+      if (!resolved) {
+        transitionLockRef.current = false;
+        return;
+      }
+      if (deckObjectUrlsRef.current[inDeck]) {
+        URL.revokeObjectURL(deckObjectUrlsRef.current[inDeck]);
+        deckObjectUrlsRef.current[inDeck] = null;
+      }
+      if (resolved.isObjectUrl) {
+        deckObjectUrlsRef.current[inDeck] = resolved.url;
+      }
+      inEl.src = resolved.url;
+      inEl.load();
+    }
+
+    preloadedRef.current = null;
+    loadedTrackIdRef.current = nextSong._id;
+    activeDeckRef.current = inDeck;
+
+    const fadeMs = Math.max(0, Math.round(fadeSeconds * 1000));
+    inEl.currentTime = 0;
+    setDeckLevel(inDeck, fadeMs > 0 ? 0.02 : 1);
+
+    setAudioSrc(resolved.url);
+    setCurrentTime(0);
+    setDuration(Number.isFinite(inEl.duration) ? inEl.duration : 0);
+    setCurrentTrack(nextSong);
+
+    getOfflineSongIds().then((ids) => {
+      setIsOfflineReady(Boolean(resolved.offlineReady || ids.has(nextSong._id)));
+    }).catch(() => {});
+
+    try {
+      await inEl.play();
+      setIsPlaying(true);
+      recordTrackPlay(nextSong, {
+        user: getStoredUser(),
+        fromObjectUrl: resolved.isObjectUrl,
+        apiClient: api
+      });
+    } catch {
+      setIsPlaying(false);
+    }
+
+    if (fadeMs > 0 && outEl && !outEl.paused) {
+      setIsCrossfading(true);
+      const startTime = performance.now();
+
+      const step = (now) => {
+        const progress = Math.min(1, (now - startTime) / fadeMs);
+        // Equal-power cosine/sine curve avoids volume dips in the middle of the fade
+        const inLevel = Math.sin(progress * (Math.PI / 2));
+        const outLevel = Math.cos(progress * (Math.PI / 2));
+
+        setDeckLevel(inDeck, inLevel);
+        setDeckLevel(outDeck, outLevel);
+
+        if (progress < 1 && activeDeckRef.current === inDeck) {
+          crossfadeRafRef.current = requestAnimationFrame(step);
+        } else {
+          crossfadeRafRef.current = null;
+          setIsCrossfading(false);
+          setDeckLevel(inDeck, 1);
+          setDeckLevel(outDeck, 0);
+          clearDeckMedia(outDeck);
+          transitionLockRef.current = false;
+          preloadNextTrack();
+        }
+      };
+
+      crossfadeRafRef.current = requestAnimationFrame(step);
+    } else {
+      setDeckLevel(inDeck, 1);
+      setDeckLevel(outDeck, 0);
+      clearDeckMedia(outDeck);
+      transitionLockRef.current = false;
+      preloadNextTrack();
+    }
+  }, [
+    cancelCrossfadeAnimation,
+    clearDeckMedia,
+    getDeckEl,
+    getStandbyDeck,
+    preloadNextTrack,
+    setDeckLevel
+  ]);
+
+  // Load and start playing whenever currentTrack changes directly (not via deck transition)
   useEffect(() => {
     let cancelled = false;
     if (!currentTrack?._id) return;
@@ -229,16 +520,19 @@ export function PlayerProvider({ children }) {
       return;
     }
     loadedTrackIdRef.current = currentTrack._id;
+    transitionLockRef.current = false;
+    cancelCrossfadeAnimation();
+    preloadedRef.current = null;
 
     (async () => {
       setLoadingTrack(true);
       setCurrentTime(0);
       setDuration(0);
 
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-        objectUrlRef.current = null;
-      }
+      const deck = activeDeckRef.current;
+      const standby = getStandbyDeck(deck);
+      clearDeckMedia(deck);
+      clearDeckMedia(standby);
 
       const resolved = await resolvePlayableUrl(currentTrack);
       if (cancelled || !resolved) {
@@ -247,7 +541,7 @@ export function PlayerProvider({ children }) {
       }
 
       if (resolved.isObjectUrl) {
-        objectUrlRef.current = resolved.url;
+        deckObjectUrlsRef.current[deck] = resolved.url;
       }
       setAudioSrc(resolved.url);
 
@@ -257,12 +551,13 @@ export function PlayerProvider({ children }) {
       }
 
       setTimeout(() => {
-        if (cancelled || !audioRef.current) return;
-        audioRef.current.src = resolved.url;
-        audioRef.current.volume = isMuted ? 0 : volume;
-        audioRef.current.load();
-        audioRef.current
-          .play()
+        const el = getDeckEl(deck);
+        if (cancelled || !el) return;
+        el.src = resolved.url;
+        setDeckLevel(deck, 1);
+        setDeckLevel(standby, 0);
+        el.load();
+        el.play()
           .then(() => {
             if (!cancelled) {
               setIsPlaying(true);
@@ -271,6 +566,7 @@ export function PlayerProvider({ children }) {
                 fromObjectUrl: resolved.isObjectUrl,
                 apiClient: api
               });
+              preloadNextTrack();
             }
           })
           .catch(() => {
@@ -286,6 +582,13 @@ export function PlayerProvider({ children }) {
       cancelled = true;
     };
   }, [currentTrack]);
+
+  // Re-trigger preloading when crossfade/gapless/queue/shuffle/repeat settings change
+  useEffect(() => {
+    if (isPlaying && currentTrack?._id) {
+      preloadNextTrack();
+    }
+  }, [gaplessEnabled, crossfadeSeconds, queue, isShuffle, repeatMode, isPlaying, currentTrack?._id, preloadNextTrack]);
 
   // Track offline stream/download activity locally
   useEffect(() => {
@@ -311,7 +614,6 @@ export function PlayerProvider({ children }) {
     };
   }, [isPlaying, ensureAudioAnalyser]);
 
-  // Persist floating mini/bar/pill view mode preference
   const setPlayerViewMode = useCallback((mode) => {
     const nextMode = mode === 'mini' || mode === 'pill' ? mode : 'bar';
     setPlayerViewModeState(nextMode);
@@ -373,9 +675,11 @@ export function PlayerProvider({ children }) {
       const remaining = Math.max(0, Math.ceil((sleepTimerEndTime - Date.now()) / 1000));
       setSleepTimerRemainingSec(remaining);
       if (remaining <= 0) {
-        if (audioRef.current && !audioRef.current.paused) {
-          audioRef.current.pause();
-        }
+        const elA = deckARef.current;
+        const elB = deckBRef.current;
+        if (elA && !elA.paused) elA.pause();
+        if (elB && !elB.paused) elB.pause();
+        cancelCrossfadeAnimation();
         setIsPlaying(false);
         setSleepTimerMode('off');
         setSleepTimerEndTime(null);
@@ -388,19 +692,19 @@ export function PlayerProvider({ children }) {
     tick();
     const interval = window.setInterval(tick, 1000);
     return () => window.clearInterval(interval);
-  }, [sleepTimerMode, sleepTimerEndTime]);
+  }, [sleepTimerMode, sleepTimerEndTime, cancelCrossfadeAnimation]);
 
-  // Clean up object URL and AudioContext on provider unmount
+  // Clean up object URLs and AudioContext on provider unmount
   useEffect(() => {
     return () => {
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-      }
+      cancelCrossfadeAnimation();
+      if (deckObjectUrlsRef.current.A) URL.revokeObjectURL(deckObjectUrlsRef.current.A);
+      if (deckObjectUrlsRef.current.B) URL.revokeObjectURL(deckObjectUrlsRef.current.B);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
       }
     };
-  }, []);
+  }, [cancelCrossfadeAnimation]);
 
   const playTrack = useCallback((song, trackList) => {
     if (!song?._id) return;
@@ -415,42 +719,51 @@ export function PlayerProvider({ children }) {
       });
     }
 
-    if (currentTrack?._id === song._id && audioRef.current) {
-      if (audioRef.current.paused) {
-        audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+    const activeEl = getDeckEl(activeDeckRef.current);
+    if (currentTrack?._id === song._id && activeEl) {
+      if (activeEl.paused) {
+        activeEl.play().then(() => setIsPlaying(true)).catch(() => {});
       } else {
-        audioRef.current.pause();
+        activeEl.pause();
         setIsPlaying(false);
       }
       return;
     }
 
-    loadedTrackIdRef.current = null;
     if ((typeof navigator !== 'undefined' && !navigator.onLine) || String(song._id).startsWith('off_')) {
       recordOfflineStreamOrDownload(song._id, 'stream');
     }
+
+    // Use quick crossfade when manually switching tracks while playing and crossfade is enabled
+    if (currentTrack && activeEl && !activeEl.paused && crossfadeSeconds > 0 && !transitionLockRef.current) {
+      executeDeckTransition(song, { fadeSeconds: Math.min(crossfadeSeconds, 2.5) });
+      return;
+    }
+
+    loadedTrackIdRef.current = null;
     setCurrentTrack(song);
-  }, [currentTrack, ensureAudioAnalyser]);
+  }, [currentTrack, crossfadeSeconds, ensureAudioAnalyser, executeDeckTransition, getDeckEl]);
 
   const togglePlay = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
+    const activeEl = getDeckEl(activeDeckRef.current);
+    if (!activeEl || !currentTrack) return;
     ensureAudioAnalyser();
-    if (audio.paused) {
-      audio.play().then(() => setIsPlaying(true)).catch(() => {});
+    if (activeEl.paused) {
+      activeEl.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
-      audio.pause();
+      activeEl.pause();
       setIsPlaying(false);
     }
-  }, [currentTrack, ensureAudioAnalyser]);
+  }, [currentTrack, ensureAudioAnalyser, getDeckEl]);
 
   const nextTrack = useCallback((autoTriggered = false) => {
     if (!queue.length) return;
+    const activeEl = getDeckEl(activeDeckRef.current);
 
     if (autoTriggered && sleepTimerMode === 'end_of_track') {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.currentTime = 0;
+      if (activeEl) {
+        activeEl.pause();
+        activeEl.currentTime = 0;
       }
       setIsPlaying(false);
       setCurrentTime(0);
@@ -462,14 +775,14 @@ export function PlayerProvider({ children }) {
       return;
     }
 
-    if (autoTriggered && repeatMode === 'one' && audioRef.current) {
-      audioRef.current.currentTime = 0;
-      audioRef.current.play().then(() => {
+    if (autoTriggered && repeatMode === 'one' && activeEl) {
+      activeEl.currentTime = 0;
+      activeEl.play().then(() => {
         setIsPlaying(true);
         if (currentTrack) {
           recordTrackPlay(currentTrack, {
             user: getStoredUser(),
-            fromObjectUrl: audioRef.current?.src?.startsWith('blob:'),
+            fromObjectUrl: activeEl.src?.startsWith('blob:'),
             apiClient: api
           });
         }
@@ -477,31 +790,42 @@ export function PlayerProvider({ children }) {
       return;
     }
 
-    let nextIdx;
-    if (isShuffle && queue.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * queue.length);
-      } while (nextIdx === currentIndex);
-    } else {
-      nextIdx = currentIndex + 1;
-      if (nextIdx >= queue.length) {
-        if (autoTriggered && repeatMode === 'off') {
-          setIsPlaying(false);
-          return;
-        }
-        nextIdx = 0;
-      }
+    const nextIdx = getUpcomingIndex(autoTriggered);
+    if (nextIdx === -1) {
+      setIsPlaying(false);
+      return;
+    }
+
+    const nextSong = queue[nextIdx];
+    if (autoTriggered && (gaplessEnabled || crossfadeSeconds > 0) && !transitionLockRef.current) {
+      executeDeckTransition(nextSong, { fadeSeconds: 0 });
+      return;
+    }
+    if (!autoTriggered && activeEl && !activeEl.paused && crossfadeSeconds > 0 && !transitionLockRef.current) {
+      executeDeckTransition(nextSong, { fadeSeconds: Math.min(crossfadeSeconds, 2.5) });
+      return;
     }
 
     loadedTrackIdRef.current = null;
-    setCurrentTrack(queue[nextIdx]);
-  }, [queue, currentIndex, isShuffle, repeatMode, sleepTimerMode]);
+    setCurrentTrack(nextSong);
+  }, [
+    queue,
+    currentTrack,
+    repeatMode,
+    sleepTimerMode,
+    gaplessEnabled,
+    crossfadeSeconds,
+    getUpcomingIndex,
+    executeDeckTransition,
+    getDeckEl
+  ]);
 
   const prevTrack = useCallback(() => {
     if (!queue.length) return;
+    const activeEl = getDeckEl(activeDeckRef.current);
 
-    if (audioRef.current && audioRef.current.currentTime > 3) {
-      audioRef.current.currentTime = 0;
+    if (activeEl && activeEl.currentTime > 3) {
+      activeEl.currentTime = 0;
       setCurrentTime(0);
       return;
     }
@@ -516,34 +840,46 @@ export function PlayerProvider({ children }) {
       if (prevIdx < 0) prevIdx = queue.length - 1;
     }
 
+    const prevSong = queue[prevIdx];
+    if (activeEl && !activeEl.paused && crossfadeSeconds > 0 && !transitionLockRef.current) {
+      executeDeckTransition(prevSong, { fadeSeconds: Math.min(crossfadeSeconds, 2.5) });
+      return;
+    }
+
     loadedTrackIdRef.current = null;
-    setCurrentTrack(queue[prevIdx]);
-  }, [queue, currentIndex, isShuffle]);
+    setCurrentTrack(prevSong);
+  }, [queue, currentIndex, isShuffle, crossfadeSeconds, executeDeckTransition, getDeckEl]);
 
   const seek = useCallback((time) => {
-    if (!audioRef.current || !Number.isFinite(time)) return;
-    audioRef.current.currentTime = Math.max(0, Math.min(time, duration || 0));
-    setCurrentTime(audioRef.current.currentTime);
-  }, [duration]);
+    const activeEl = getDeckEl(activeDeckRef.current);
+    if (!activeEl || !Number.isFinite(time)) return;
+    activeEl.currentTime = Math.max(0, Math.min(time, duration || 0));
+    setCurrentTime(activeEl.currentTime);
+  }, [duration, getDeckEl]);
 
   const setVolume = useCallback((val) => {
     const clamped = Math.max(0, Math.min(1, val));
+    volumeRef.current = clamped;
+    isMutedRef.current = clamped === 0;
     setVolumeState(clamped);
     setIsMuted(clamped === 0);
-    if (audioRef.current) {
-      audioRef.current.volume = clamped;
+    if (!isCrossfading) {
+      setDeckLevel(activeDeckRef.current, 1);
     }
-  }, []);
+  }, [isCrossfading, setDeckLevel]);
 
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
       const next = !prev;
-      if (audioRef.current) {
-        audioRef.current.volume = next ? 0 : (volume || 0.8);
+      isMutedRef.current = next;
+      const activeDeck = activeDeckRef.current;
+      const el = getDeckEl(activeDeck);
+      if (el) {
+        el.volume = next ? 0 : (volumeRef.current || 0.8);
       }
       return next;
     });
-  }, [volume]);
+  }, [getDeckEl]);
 
   const toggleShuffle = useCallback(() => {
     setIsShuffle((prev) => !prev);
@@ -554,15 +890,12 @@ export function PlayerProvider({ children }) {
   }, []);
 
   const closePlayer = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.removeAttribute('src');
-      audioRef.current.load();
-    }
-    if (objectUrlRef.current) {
-      URL.revokeObjectURL(objectUrlRef.current);
-      objectUrlRef.current = null;
-    }
+    cancelCrossfadeAnimation();
+    transitionLockRef.current = false;
+    preloadedRef.current = null;
+    clearDeckMedia('A');
+    clearDeckMedia('B');
+    activeDeckRef.current = 'A';
     loadedTrackIdRef.current = null;
     setAudioSrc('');
     setIsPlaying(false);
@@ -574,7 +907,7 @@ export function PlayerProvider({ children }) {
     setSleepTimerMinutes(0);
     setSleepTimerRemainingSec(0);
     setSleepTimerNotice('');
-  }, []);
+  }, [cancelCrossfadeAnimation, clearDeckMedia]);
 
   // Media Session API for background playback, lock-screen controls & hardware media keys
   useEffect(() => {
@@ -605,21 +938,25 @@ export function PlayerProvider({ children }) {
 
     const handlers = [
       ['play', () => {
-        if (audioRef.current) audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+        const el = getDeckEl(activeDeckRef.current);
+        if (el) el.play().then(() => setIsPlaying(true)).catch(() => {});
       }],
       ['pause', () => {
-        if (audioRef.current) {
-          audioRef.current.pause();
+        const el = getDeckEl(activeDeckRef.current);
+        if (el) {
+          el.pause();
           setIsPlaying(false);
         }
       }],
       ['previoustrack', () => prevTrack()],
       ['nexttrack', () => nextTrack(false)],
       ['seekbackward', (details) => {
-        if (audioRef.current) seek(audioRef.current.currentTime - (details.seekOffset || 10));
+        const el = getDeckEl(activeDeckRef.current);
+        if (el) seek(el.currentTime - (details.seekOffset || 10));
       }],
       ['seekforward', (details) => {
-        if (audioRef.current) seek(audioRef.current.currentTime + (details.seekOffset || 10));
+        const el = getDeckEl(activeDeckRef.current);
+        if (el) seek(el.currentTime + (details.seekOffset || 10));
       }],
       ['seekto', (details) => {
         if (details.seekTime !== undefined) seek(details.seekTime);
@@ -640,9 +977,9 @@ export function PlayerProvider({ children }) {
         } catch {}
       }
     };
-  }, [currentTrack, isPlaying, prevTrack, nextTrack, seek, closePlayer]);
+  }, [currentTrack, isPlaying, prevTrack, nextTrack, seek, closePlayer, getDeckEl]);
 
-  // Keep Media Session timeline in sync for lock screen scrubbers
+  // Keep Media Session timeline in sync
   useEffect(() => {
     if (
       typeof navigator !== 'undefined' &&
@@ -661,6 +998,71 @@ export function PlayerProvider({ children }) {
       } catch {}
     }
   }, [currentTime, duration]);
+
+  const makeDeckHandlers = (deckId) => ({
+    onPlay: () => {
+      if (activeDeckRef.current !== deckId) return;
+      setIsPlaying(true);
+      setSleepTimerNotice('');
+      ensureAudioAnalyser();
+    },
+    onPause: () => {
+      if (activeDeckRef.current !== deckId) return;
+      setIsPlaying(false);
+    },
+    onTimeUpdate: (e) => {
+      if (activeDeckRef.current !== deckId) return;
+      const el = e.currentTarget;
+      const nowTime = el.currentTime || 0;
+      const dur = el.duration || 0;
+      setCurrentTime(nowTime);
+
+      if (
+        !transitionLockRef.current &&
+        dur > 2 &&
+        Number.isFinite(dur) &&
+        !el.paused &&
+        repeatMode !== 'one' &&
+        sleepTimerMode !== 'end_of_track'
+      ) {
+        const remaining = dur - nowTime;
+        const nextIdx = getUpcomingIndex(true);
+        if (nextIdx >= 0 && queue[nextIdx]?._id) {
+          if (crossfadeSeconds > 0 && dur > crossfadeSeconds + 1.5 && remaining <= crossfadeSeconds && remaining > 0.06) {
+            executeDeckTransition(queue[nextIdx], { fadeSeconds: crossfadeSeconds });
+          } else if (gaplessEnabled && crossfadeSeconds === 0 && remaining <= 0.08) {
+            executeDeckTransition(queue[nextIdx], { fadeSeconds: 0 });
+          }
+        }
+      }
+    },
+    onLoadedMetadata: (e) => {
+      if (activeDeckRef.current !== deckId) return;
+      setDuration(e.currentTarget.duration || 0);
+    },
+    onDurationChange: (e) => {
+      if (activeDeckRef.current !== deckId) return;
+      setDuration(e.currentTarget.duration || 0);
+    },
+    onEnded: () => {
+      if (activeDeckRef.current !== deckId) return;
+      nextTrack(true);
+    },
+    onError: (e) => {
+      if (activeDeckRef.current !== deckId) return;
+      const el = e.currentTarget;
+      if (!currentTrack || !el) return;
+      if (el.src.startsWith('blob:')) return;
+      const wavBlob = synthesizeFallbackWavBlob(currentTrack);
+      const url = URL.createObjectURL(wavBlob);
+      if (deckObjectUrlsRef.current[deckId]) URL.revokeObjectURL(deckObjectUrlsRef.current[deckId]);
+      deckObjectUrlsRef.current[deckId] = url;
+      el.src = url;
+      el.load();
+      el.play().then(() => setIsPlaying(true)).catch(() => {});
+      recordOfflineStreamOrDownload(currentTrack._id, 'stream');
+    }
+  });
 
   return (
     <PlayerContext.Provider
@@ -688,6 +1090,12 @@ export function PlayerProvider({ children }) {
         applyEqPreset,
         setEqBandGain,
         resetEq,
+        crossfadeSeconds,
+        crossfadePresets: CROSSFADE_PRESETS,
+        gaplessEnabled,
+        isCrossfading,
+        setCrossfadeSeconds,
+        setGaplessEnabled,
         playTrack,
         togglePlay,
         nextTrack,
@@ -717,34 +1125,21 @@ export function PlayerProvider({ children }) {
       }}
     >
       {children}
-      {/* Persistent root-level audio element for uninterrupted background playback across routes and screen lock */}
+      {/* Dual persistent root audio decks for crossfading and gapless playback */}
       <audio
-        ref={audioRef}
+        ref={deckARef}
         crossOrigin="anonymous"
         preload="auto"
         playsInline
-        onPlay={() => {
-          setIsPlaying(true);
-          setSleepTimerNotice('');
-          ensureAudioAnalyser();
-        }}
-        onPause={() => setIsPlaying(false)}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
-        onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
-        onEnded={() => nextTrack(true)}
-        onError={() => {
-          if (!currentTrack || !audioRef.current) return;
-          if (audioRef.current.src.startsWith('blob:')) return;
-          const wavBlob = synthesizeFallbackWavBlob(currentTrack);
-          const url = URL.createObjectURL(wavBlob);
-          if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
-          objectUrlRef.current = url;
-          audioRef.current.src = url;
-          audioRef.current.load();
-          audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
-          recordOfflineStreamOrDownload(currentTrack._id, 'stream');
-        }}
+        {...makeDeckHandlers('A')}
+        style={{ display: 'none' }}
+      />
+      <audio
+        ref={deckBRef}
+        crossOrigin="anonymous"
+        preload="auto"
+        playsInline
+        {...makeDeckHandlers('B')}
         style={{ display: 'none' }}
       />
     </PlayerContext.Provider>

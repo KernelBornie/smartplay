@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import MotionBackground from '../components/MotionBackground';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
+import ShareModal from '../components/ShareModal';
 import { PWAInstallBanner } from '../components/PWAComponents';
 import { resolveAssetUrl } from '../config';
 import {
@@ -32,6 +33,7 @@ export default function Home() {
   const [savingId, setSavingId] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
   const [playlistTarget, setPlaylistTarget] = useState(null);
+  const [shareTarget, setShareTarget] = useState(null);
   const deviceFileInputRef = useRef(null);
 
   const getGreeting = () => {
@@ -404,6 +406,7 @@ export default function Home() {
                           e.stopPropagation();
                           setPlaylistTarget(song);
                         }}
+                        title="Add to playlist"
                         style={{
                           padding: '6px 10px',
                           background: '#222',
@@ -413,6 +416,23 @@ export default function Home() {
                         }}
                       >
                         +
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShareTarget(song);
+                        }}
+                        title="Share track"
+                        style={{
+                          padding: '6px 10px',
+                          background: '#222',
+                          color: '#1db954',
+                          border: '1px solid #1db95455',
+                          borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                        }}
+                      >
+                        🔗
                       </button>
                     </div>
                   </motion.div>
@@ -528,6 +548,23 @@ export default function Home() {
                     >
                       + Playlist
                     </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShareTarget(song);
+                      }}
+                      title="Share track"
+                      style={{
+                        padding: '6px 10px',
+                        background: '#222',
+                        color: '#1db954',
+                        border: '1px solid #1db95455',
+                        borderRadius: '6px', fontSize: '12px', cursor: 'pointer'
+                      }}
+                    >
+                      🔗
+                    </button>
                     <div style={{ color: '#1db954', fontSize: '18px' }}>{isCurrent && isPlaying ? '⏸' : '▶'}</div>
                   </motion.div>
                 );
@@ -553,6 +590,7 @@ export default function Home() {
       </div>
 
       <AddToPlaylistModal song={playlistTarget} onClose={() => setPlaylistTarget(null)} />
+      <ShareModal item={shareTarget} type="track" onClose={() => setShareTarget(null)} />
     </div>
   );
 }

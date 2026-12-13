@@ -8,6 +8,7 @@ import EqualizerPanel from './EqualizerPanel';
 import LiveLyricsPanel from './LiveLyricsPanel';
 import SleepTimerPanel, { formatCountdown } from './SleepTimerPanel';
 import AddToPlaylistModal from './AddToPlaylistModal';
+import ShareModal from './ShareModal';
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -57,6 +58,7 @@ export default function Player() {
   const [showLyrics, setShowLyrics] = useState(false);
   const [showSleepTimer, setShowSleepTimer] = useState(false);
   const [playlistTarget, setPlaylistTarget] = useState(null);
+  const [shareTarget, setShareTarget] = useState(null);
 
   useEffect(() => {
     if (!showQueue) return undefined;
@@ -128,6 +130,14 @@ export default function Player() {
         <AddToPlaylistModal
           song={playlistTarget}
           onClose={() => setPlaylistTarget(null)}
+        />
+      )}
+
+      {shareTarget && (
+        <ShareModal
+          item={shareTarget}
+          type="track"
+          onClose={() => setShareTarget(null)}
         />
       )}
 
@@ -409,6 +419,23 @@ export default function Player() {
                   }}
                 >
                   🌙
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShareTarget(currentTrack)}
+                  aria-label="Share track"
+                  title="Share Track"
+                  style={{
+                    background: '#222',
+                    border: '1px solid #333',
+                    color: '#ddd',
+                    padding: '3px 7px',
+                    borderRadius: '6px',
+                    fontSize: '11px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  🔗
                 </button>
                 <button
                   type="button"
@@ -776,7 +803,7 @@ export default function Player() {
             <button
               type="button"
               onClick={() => togglePopover('eq')}
-              title={`Equalizer (${eqEnabled ? eqPreset : 'Off'})`}
+              title={`Equalizer & Audio Settings (${eqEnabled ? eqPreset : 'Off'})`}
               style={{
                 background: showEq || (eqEnabled && eqPreset !== 'Flat') ? '#1db95422' : '#222',
                 border: showEq || (eqEnabled && eqPreset !== 'Flat') ? '1px solid #1db954' : '1px solid #333',
@@ -821,6 +848,23 @@ export default function Player() {
               }}
             >
               ＋ Playlist
+            </button>
+            <button
+              type="button"
+              onClick={() => setShareTarget(currentTrack)}
+              title="Share track link or visual card"
+              style={{
+                background: '#222',
+                border: '1px solid #333',
+                color: '#fff',
+                padding: '6px 9px',
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: '600',
+                cursor: 'pointer'
+              }}
+            >
+              🔗 Share
             </button>
             <button
               onClick={handleDownload}

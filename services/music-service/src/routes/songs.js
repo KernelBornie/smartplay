@@ -658,6 +658,29 @@ router.get('/playlists', async (req, res, next) => {
   }
 });
 
+// GET /songs/playlists/shared/:playlistId — public lookup for shared playlist links
+router.get('/playlists/shared/:playlistId', async (req, res, next) => {
+  try {
+    const playlist = (mockStore.playlists || []).find((pl) => pl.id === req.params.playlistId);
+    if (!playlist) {
+      throw AppError.notFound('Shared playlist not found');
+    }
+    res.json({
+      success: true,
+      data: {
+        id: playlist.id,
+        name: playlist.name,
+        description: playlist.description || '',
+        songs: Array.isArray(playlist.songs) ? playlist.songs : [],
+        updatedAt: playlist.updatedAt || playlist.createdAt
+      },
+      requestId: req.requestId
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /songs/playlists — create or upsert a custom playlist for authenticated user
 router.post('/playlists', async (req, res, next) => {
   try {
