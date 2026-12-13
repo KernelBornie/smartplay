@@ -208,7 +208,13 @@ export default function Dashboard() {
         fetchDashboard();
       }
     };
+    const onSongsUpdated = () => {
+      if (user) {
+        fetchDashboard();
+      }
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    window.addEventListener('smartplay:songs-updated', onSongsUpdated);
     window.addEventListener('focus', onFocusOrVisible);
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onFocusOrVisible);
@@ -219,6 +225,7 @@ export default function Dashboard() {
     }, 15000);
     return () => {
       window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+      window.removeEventListener('smartplay:songs-updated', onSongsUpdated);
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onFocusOrVisible);

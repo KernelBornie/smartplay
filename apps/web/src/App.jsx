@@ -140,6 +140,7 @@ export default function App() {
         </div>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <Link to="/library">Library</Link>
+          <Link to="/downloads">Offline</Link>
           <Link to="/playlists">Playlists</Link>
           <Link to="/pricing" style={{ color: '#1db954', fontWeight: '600' }}>Plans</Link>
           <PWAInstallButton />
@@ -195,6 +196,7 @@ export default function App() {
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/library" element={<Library />} />
+          <Route path="/downloads" element={<Library initialTab="downloads" />} />
           <Route path="/playlists" element={<Playlists />} />
           <Route path="/pricing" element={<Pricing />} />
           <Route path="/admin" element={<Admin />} />

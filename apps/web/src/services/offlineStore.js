@@ -394,6 +394,73 @@ export async function getOfflineAudioRecord(songId) {
   }
 }
 
+function notifyOfflineCacheUpdated(detail = {}) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('smartplay:offline-cache-updated', { detail }));
+  }
+}
+
+export async function getAllOfflineAudioRecords() {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_AUDIO, 'readonly');
+      const req = tx.objectStore(STORE_AUDIO).getAll();
+      req.onsuccess = () => {
+        const list = Array.isArray(req.result) ? req.result : [];
+        const summaries = list
+          .map((item) => ({
+            id: item.id,
+            _id: item.id,
+            title: item.title || 'Untitled Track',
+            artistName: item.artistName || 'Unknown Artist',
+            album: item.album || (item.isLocal ? 'Device Music' : 'Offline Cache'),
+            genre: item.genre || (item.isLocal ? 'device' : 'offline'),
+            coverImage: item.coverImage || '',
+            duration: item.duration || 0,
+            fileName: item.fileName || '',
+            isLocal: Boolean(item.isLocal),
+            mimeType: item.mimeType || 'audio/mpeg',
+            size: Number(item.size || item.blob?.size || 0),
+            savedAt: item.savedAt || 0,
+            hasBlob: Boolean(item.blob)
+          }))
+          .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+        resolve(summaries);
+      };
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function getOfflineStorageInfo() {
+  const records = await getAllOfflineAudioRecords();
+  const totalBytes = records.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+  const deviceCount = records.filter((r) => r.isLocal).length;
+  const studioCount = records.length - deviceCount;
+
+  let usageBytes = totalBytes;
+  let quotaBytes = 0;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      if (typeof est?.usage === 'number') usageBytes = est.usage;
+      if (typeof est?.quota === 'number') quotaBytes = est.quota;
+    }
+  } catch {}
+
+  return {
+    cachedCount: records.length,
+    studioCount,
+    deviceCount,
+    totalBytes,
+    usageBytes,
+    quotaBytes
+  };
+}
+
 export async function saveAudioBlobOffline(song, blob) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -401,14 +468,23 @@ export async function saveAudioBlobOffline(song, blob) {
     const store = tx.objectStore(STORE_AUDIO);
     store.put({
       id: song._id,
-      title: song.title,
-      artistName: song.artistName,
+      title: song.title || 'Untitled Track',
+      artistName: song.artistName || 'Unknown Artist',
+      album: song.album || '',
+      genre: song.genre || '',
+      coverImage: song.coverImage || '',
+      duration: Number(song.duration || 0),
+      fileName: song.fileName || '',
+      isLocal: Boolean(song.isLocal || String(song._id).startsWith('local_')),
       mimeType: blob.type || song.mimeType || 'audio/mpeg',
       size: blob.size,
       blob,
       savedAt: Date.now()
     });
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => {
+      notifyOfflineCacheUpdated({ action: 'save', songId: song._id });
+      resolve(true);
+    };
     tx.onerror = () => reject(tx.error);
   });
 }
@@ -418,7 +494,28 @@ export async function removeAudioOffline(songId) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_AUDIO, 'readwrite');
     tx.objectStore(STORE_AUDIO).delete(songId);
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => {
+      notifyOfflineCacheUpdated({ action: 'remove', songId });
+      resolve(true);
+    };
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearAllOfflineAudio({ includeLocal = false } = {}) {
+  const records = await getAllOfflineAudioRecords();
+  const targets = includeLocal ? records : records.filter((r) => !r.isLocal);
+  if (targets.length === 0) return 0;
+
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_AUDIO, 'readwrite');
+    const store = tx.objectStore(STORE_AUDIO);
+    targets.forEach((rec) => store.delete(rec.id));
+    tx.oncomplete = () => {
+      notifyOfflineCacheUpdated({ action: 'clear', count: targets.length });
+      resolve(targets.length);
+    };
     tx.onerror = () => reject(tx.error);
   });
 }
@@ -428,7 +525,7 @@ export async function fetchAndCacheSongOffline(song) {
   if (existing && existing.blob) return existing;
   if (song?.isLocal) return null;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    throw new Error('You are offline. Play directly for offline audio fallback or connect to cache studio audio.');
+    throw new Error('You are offline. Connect to download new songs, or play already cached tracks.');
   }
 
   let url = `${BASE_URL}/api/music/songs/stream/${song._id}`;
@@ -445,17 +542,25 @@ export async function fetchAndCacheSongOffline(song) {
   return { id: song._id, blob, mimeType: blob.type || 'audio/mpeg' };
 }
 
-export async function syncAllSongsOffline(songs, onProgress) {
+export async function syncAllSongsOffline(songs, onProgress, options = {}) {
   let completed = 0;
+  let cachedCount = 0;
+  let failedCount = 0;
+
   for (const song of songs) {
+    if (options.signal?.aborted) break;
     try {
-      await fetchAndCacheSongOffline(song);
+      const result = await fetchAndCacheSongOffline(song);
+      if (result) cachedCount += 1;
     } catch (e) {
+      failedCount += 1;
       console.warn('Offline sync failed for', song.title, e);
     }
     completed += 1;
-    if (onProgress) onProgress(completed, songs.length);
+    if (onProgress) onProgress(completed, songs.length, song, { cachedCount, failedCount });
   }
+
+  return { cachedCount, failedCount, total: songs.length };
 }
 
 // Synthesize a small valid WAV blob in browser if user plays an un-cached track while completely offline

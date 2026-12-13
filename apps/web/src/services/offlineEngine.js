@@ -776,6 +776,13 @@ export function hydrateFromOnlineResponse(url, method, data) {
         const merged = [...payload.map((s) => ({ ...s, status: s.status || 'approved' })), ...nonApproved, ...offlinePending];
         saveAllOfflineSongs(merged);
       }
+    } else if (cleanUrl === '/api/music/songs/upload' && payload && payload._id) {
+      const existing = getAllOfflineSongs();
+      const withoutMatching = existing.filter((s) => s._id !== payload._id);
+      saveAllOfflineSongs([payload, ...withoutMatching]);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('smartplay:songs-updated', { detail: { song: payload } }));
+      }
     } else if (cleanUrl === '/admin/songs' && Array.isArray(payload) && !hasStatusFilter) {
       const existing = getAllOfflineSongs();
       const offlinePending = existing.filter(

@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { usePlayer } from '../context/PlayerContext';
 import { downloadSongFile } from '../services/offlineStore';
 import { resolveAssetUrl } from '../config';
+import AudioVisualizer from './AudioVisualizer';
+import EqualizerPanel from './EqualizerPanel';
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -25,6 +27,8 @@ export default function Player() {
     repeatMode,
     isOfflineReady,
     loadingTrack,
+    eqEnabled,
+    eqPreset,
     playTrack,
     togglePlay,
     nextTrack,
@@ -40,6 +44,7 @@ export default function Player() {
 
   const [downloading, setDownloading] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+  const [showEq, setShowEq] = useState(false);
 
   useEffect(() => {
     if (!showQueue) return undefined;
@@ -64,6 +69,13 @@ export default function Player() {
 
   return (
     <>
+      {showEq && (
+        <EqualizerPanel
+          variant="popover"
+          onClose={() => setShowEq(false)}
+        />
+      )}
+
       {showQueue && (
         <div style={{
           position: 'fixed',
@@ -254,8 +266,11 @@ export default function Player() {
           </div>
         </div>
 
-        {/* Right Controls: Volume, Queue, Download, Close */}
+        {/* Right Controls: Visualizer, Volume, Queue, Download, Close */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div style={{ width: '104px', flexShrink: 0 }} title="Real-time audio frequency spectrum">
+            <AudioVisualizer variant="compact" height={26} />
+          </div>
           <button
             onClick={toggleMute}
             title={isMuted ? 'Unmute' : 'Mute'}
@@ -282,7 +297,30 @@ export default function Player() {
             }}
           />
           <button
-            onClick={() => setShowQueue((v) => !v)}
+            type="button"
+            onClick={() => {
+              setShowEq((v) => !v);
+              setShowQueue(false);
+            }}
+            title={`Equalizer (${eqEnabled ? eqPreset : 'Off'})`}
+            style={{
+              background: showEq || (eqEnabled && eqPreset !== 'Flat') ? '#1db95422' : '#222',
+              border: showEq || (eqEnabled && eqPreset !== 'Flat') ? '1px solid #1db954' : '1px solid #333',
+              color: showEq || (eqEnabled && eqPreset !== 'Flat') ? '#1db954' : '#fff',
+              padding: '6px 10px',
+              borderRadius: '6px',
+              fontSize: '12px',
+              fontWeight: '600',
+              cursor: 'pointer'
+            }}
+          >
+            🎚 EQ{eqEnabled && eqPreset !== 'Flat' ? ` · ${eqPreset}` : ''}
+          </button>
+          <button
+            onClick={() => {
+              setShowQueue((v) => !v);
+              setShowEq(false);
+            }}
             title="Show queue"
             style={{
               background: showQueue ? '#1db95422' : '#222',

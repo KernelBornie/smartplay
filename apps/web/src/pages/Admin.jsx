@@ -60,9 +60,9 @@ export default function Admin() {
       setQueuedCount(getSyncQueue().length);
 
       const [dashRes, songsRes, usersRes, logsRes, settingsRes, subSummaryRes] = await Promise.all([
-        api.get('/admin/dashboard'),
+        api.get('/admin/dashboard').catch(() => ({ data: { data: null } })),
         api.get('/admin/songs'),
-        api.get('/admin/users'),
+        api.get('/admin/users').catch(() => ({ data: { data: [] } })),
         api.get('/admin/activity-logs').catch(() => ({ data: { data: null } })),
         api.get('/admin/settings').catch(() => ({ data: { data: null } })),
         api.get('/api/subscriptions/admin/summary').catch(() => ({ data: { data: null } }))
@@ -76,8 +76,16 @@ export default function Admin() {
       );
       setUsingOfflineFallback(fellBack);
       setDashboard(dash);
-      setSongs(mergeOfflineSongsIntoList(songsRes.data?.data || []));
-      setUsers(usersRes.data?.data || []);
+      const serverSongs =
+        Array.isArray(songsRes.data?.data) && songsRes.data.data.length > 0
+          ? songsRes.data.data
+          : Array.isArray(dash?.allSongs) && dash.allSongs.length > 0
+            ? dash.allSongs
+            : Array.isArray(dash?.pendingList)
+              ? dash.pendingList
+              : [];
+      setSongs(mergeOfflineSongsIntoList(serverSongs));
+      setUsers(usersRes.data?.data || dash?.allUsers || []);
       setActivityLogs(logsRes.data?.data || dash?.activityLogs || []);
       setAppSettings(settingsRes.data?.data || dash?.settings || null);
       setSubscriptionSummary(subSummaryRes.data?.data || dash?.subscriptionSummary || null);
@@ -139,7 +147,13 @@ export default function Admin() {
         loadAdminData(true);
       }
     };
+    const onSongsUpdated = () => {
+      if (user?.role === 'admin') {
+        loadAdminData(true);
+      }
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    window.addEventListener('smartplay:songs-updated', onSongsUpdated);
     window.addEventListener('focus', onFocusOrVisible);
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onFocusOrVisible);
@@ -150,6 +164,7 @@ export default function Admin() {
     }, 15000);
     return () => {
       window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+      window.removeEventListener('smartplay:songs-updated', onSongsUpdated);
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onFocusOrVisible);

@@ -41,6 +41,19 @@ function authMiddleware(req, res, next) {
   next();
 }
 
+function canAccessSong(song, reqUser) {
+  if (!song) return false;
+  if (song.status === 'approved') return true;
+  if (!reqUser) return false;
+  if (reqUser.role === 'admin') return true;
+  const userId = String(reqUser.id || reqUser._id || '');
+  const songArtistId = String(song.artist?._id || song.artist || '');
+  if (userId && songArtistId && userId === songArtistId) return true;
+  if (reqUser.email && song.artistEmail && reqUser.email.toLowerCase() === song.artistEmail.toLowerCase()) return true;
+  if (reqUser.email && song.artist?.email && reqUser.email.toLowerCase() === song.artist.email.toLowerCase()) return true;
+  return false;
+}
+
 router.use(authMiddleware);
 
 // GET /songs/trending
@@ -116,10 +129,10 @@ router.get('/stream/:id', async (req, res, next) => {
     let song;
     if (!isDBConnected()) {
       song = mockStore.findSongById(req.params.id);
-      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
+      if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     } else {
-      song = await Song.findById(req.params.id);
-      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
+      song = await Song.findById(req.params.id).populate('artist', 'email');
+      if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     }
 
     const filePath = song.fileUrl
@@ -234,10 +247,10 @@ router.get('/download/:id', async (req, res, next) => {
     let song;
     if (!isDBConnected()) {
       song = mockStore.findSongById(req.params.id);
-      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
+      if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     } else {
-      song = await Song.findById(req.params.id);
-      if (!song || (song.status !== 'approved' && req.user?.role !== 'admin')) throw AppError.notFound('Song not found');
+      song = await Song.findById(req.params.id).populate('artist', 'email');
+      if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     }
 
     const filePath = song.fileUrl
@@ -360,16 +373,14 @@ router.get('/:id', async (req, res, next) => {
   try {
     if (!isDBConnected()) {
       const song = mockStore.findSongById(req.params.id);
-      if (!song) throw AppError.notFound('Song not found');
-      if (song.status !== 'approved' && (!req.user || req.user.role !== 'admin')) {
+      if (!canAccessSong(song, req.user)) {
         throw AppError.notFound('Song not found');
       }
       return res.json({ success: true, data: song, requestId: req.requestId });
     }
 
     const song = await Song.findById(req.params.id).populate('artist', 'username email');
-    if (!song) throw AppError.notFound('Song not found');
-    if (song.status !== 'approved' && (!req.user || req.user.role !== 'admin')) {
+    if (!canAccessSong(song, req.user)) {
       throw AppError.notFound('Song not found');
     }
     res.json({ success: true, data: song, requestId: req.requestId });

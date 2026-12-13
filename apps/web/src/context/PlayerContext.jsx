@@ -10,10 +10,55 @@ import { resolveAssetUrl } from '../config';
 
 const PlayerContext = createContext(null);
 
+const EQ_STORAGE_KEY = 'smartplay_eq_v1';
+
+export const EQ_BANDS = [
+  { id: '60', label: '60Hz', frequency: 60, type: 'lowshelf', Q: 0.7 },
+  { id: '230', label: '230Hz', frequency: 230, type: 'peaking', Q: 1.0 },
+  { id: '910', label: '910Hz', frequency: 910, type: 'peaking', Q: 1.0 },
+  { id: '3600', label: '3.6kHz', frequency: 3600, type: 'peaking', Q: 1.0 },
+  { id: '14000', label: '14kHz', frequency: 14000, type: 'highshelf', Q: 0.7 }
+];
+
+export const EQ_PRESETS = {
+  Flat: [0, 0, 0, 0, 0],
+  Rock: [5, 3, -1, 3, 5],
+  Pop: [-1, 3, 5, 3, -1],
+  Jazz: [4, 2, -2, 2, 4],
+  Classical: [5, 3, -2, 4, 4]
+};
+
+function loadInitialEqState() {
+  try {
+    const raw = localStorage.getItem(EQ_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const gains = Array.isArray(parsed?.gains) && parsed.gains.length === EQ_BANDS.length
+        ? parsed.gains.map((v) => Math.max(-12, Math.min(12, Number(v) || 0)))
+        : [...EQ_PRESETS.Flat];
+      const preset = typeof parsed?.preset === 'string' ? parsed.preset : 'Flat';
+      const enabled = parsed?.enabled !== false;
+      return { enabled, preset, gains };
+    }
+  } catch {}
+  return { enabled: true, preset: 'Flat', gains: [...EQ_PRESETS.Flat] };
+}
+
 export function PlayerProvider({ children }) {
   const audioRef = useRef(null);
   const objectUrlRef = useRef(null);
   const loadedTrackIdRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const sourceNodeRef = useRef(null);
+  const analyserNodeRef = useRef(null);
+  const filtersRef = useRef([]);
+
+  const [initialEq] = useState(() => loadInitialEqState());
+  const [eqEnabled, setEqEnabledState] = useState(initialEq.enabled);
+  const [eqPreset, setEqPreset] = useState(initialEq.preset);
+  const [eqGains, setEqGains] = useState(initialEq.gains);
+  const eqEnabledRef = useRef(initialEq.enabled);
+  const eqGainsRef = useRef(initialEq.gains);
 
   const [queue, setQueue] = useState(() => getCachedCatalog());
   const [currentTrack, setCurrentTrack] = useState(null);
@@ -27,6 +72,125 @@ export function PlayerProvider({ children }) {
   const [repeatMode, setRepeatMode] = useState('all'); // 'off' | 'all' | 'one'
   const [isOfflineReady, setIsOfflineReady] = useState(false);
   const [loadingTrack, setLoadingTrack] = useState(false);
+  const [analyserNode, setAnalyserNode] = useState(null);
+
+  const syncFilterNodes = useCallback((enabled, gains) => {
+    const ctx = audioCtxRef.current;
+    const filters = filtersRef.current;
+    if (!filters || filters.length === 0) return;
+
+    const now = ctx ? ctx.currentTime : 0;
+    filters.forEach((filter, idx) => {
+      const targetGain = enabled ? (Number(gains[idx]) || 0) : 0;
+      if (ctx && typeof filter.gain.setTargetAtTime === 'function') {
+        filter.gain.setTargetAtTime(targetGain, now, 0.015);
+      } else {
+        filter.gain.value = targetGain;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    eqEnabledRef.current = eqEnabled;
+    eqGainsRef.current = eqGains;
+    syncFilterNodes(eqEnabled, eqGains);
+    try {
+      localStorage.setItem(EQ_STORAGE_KEY, JSON.stringify({
+        enabled: eqEnabled,
+        preset: eqPreset,
+        gains: eqGains
+      }));
+    } catch {}
+  }, [eqEnabled, eqPreset, eqGains, syncFilterNodes]);
+
+  const setEqEnabled = useCallback((next) => {
+    setEqEnabledState((prev) => (typeof next === 'function' ? next(prev) : Boolean(next)));
+  }, []);
+
+  const applyEqPreset = useCallback((presetName) => {
+    const presetGains = EQ_PRESETS[presetName];
+    if (!presetGains) return;
+    setEqPreset(presetName);
+    setEqGains([...presetGains]);
+    setEqEnabledState(true);
+  }, []);
+
+  const setEqBandGain = useCallback((bandIndex, gainDb) => {
+    const clamped = Math.max(-12, Math.min(12, Math.round(Number(gainDb) * 2) / 2));
+    setEqGains((prev) => {
+      const next = [...prev];
+      next[bandIndex] = Number.isFinite(clamped) ? clamped : 0;
+      const matchedPreset = Object.entries(EQ_PRESETS).find(([, values]) =>
+        values.every((v, idx) => v === next[idx])
+      );
+      setEqPreset(matchedPreset ? matchedPreset[0] : 'Custom');
+      return next;
+    });
+    setEqEnabledState(true);
+  }, []);
+
+  const resetEq = useCallback(() => {
+    setEqPreset('Flat');
+    setEqGains([...EQ_PRESETS.Flat]);
+    setEqEnabledState(true);
+  }, []);
+
+  const ensureAudioAnalyser = useCallback(async () => {
+    const audioEl = audioRef.current;
+    if (!audioEl || typeof window === 'undefined') return null;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    try {
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+
+      // Only wire createMediaElementSource once AudioContext is running so suspended contexts never mute audio
+      if (ctx.state === 'running' && !sourceNodeRef.current) {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.82;
+        analyser.minDecibels = -90;
+        analyser.maxDecibels = -15;
+
+        const filters = EQ_BANDS.map((band, idx) => {
+          const filter = ctx.createBiquadFilter();
+          filter.type = band.type;
+          filter.frequency.value = band.frequency;
+          if (band.type === 'peaking') {
+            filter.Q.value = band.Q;
+          }
+          filter.gain.value = eqEnabledRef.current ? (Number(eqGainsRef.current[idx]) || 0) : 0;
+          return filter;
+        });
+
+        const source = ctx.createMediaElementSource(audioEl);
+        let prevNode = source;
+        for (const filter of filters) {
+          prevNode.connect(filter);
+          prevNode = filter;
+        }
+        prevNode.connect(analyser);
+        analyser.connect(ctx.destination);
+
+        filtersRef.current = filters;
+        sourceNodeRef.current = source;
+        analyserNodeRef.current = analyser;
+        setAnalyserNode(analyser);
+      }
+
+      return analyserNodeRef.current;
+    } catch {
+      return analyserNodeRef.current || null;
+    }
+  }, []);
 
   const currentIndex = currentTrack
     ? queue.findIndex((s) => s._id === currentTrack._id)
@@ -102,17 +266,35 @@ export function PlayerProvider({ children }) {
     return () => window.removeEventListener('smartplay:offline-activity', handleActivity);
   }, []);
 
-  // Clean up object URL on provider unmount
+  // Unlock Web Audio analyser on user gesture if playback began before a gesture
+  useEffect(() => {
+    if (!isPlaying || analyserNodeRef.current) return undefined;
+    const unlock = () => {
+      ensureAudioAnalyser();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [isPlaying, ensureAudioAnalyser]);
+
+  // Clean up object URL and AudioContext on provider unmount
   useEffect(() => {
     return () => {
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
       }
     };
   }, []);
 
   const playTrack = useCallback((song, trackList) => {
     if (!song?._id) return;
+    ensureAudioAnalyser();
 
     if (Array.isArray(trackList) && trackList.length > 0) {
       setQueue(trackList);
@@ -138,18 +320,19 @@ export function PlayerProvider({ children }) {
       recordOfflineStreamOrDownload(song._id, 'stream');
     }
     setCurrentTrack(song);
-  }, [currentTrack]);
+  }, [currentTrack, ensureAudioAnalyser]);
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
+    ensureAudioAnalyser();
     if (audio.paused) {
       audio.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
       audio.pause();
       setIsPlaying(false);
     }
-  }, [currentTrack]);
+  }, [currentTrack, ensureAudioAnalyser]);
 
   const nextTrack = useCallback((autoTriggered = false) => {
     if (!queue.length) return;
@@ -356,6 +539,16 @@ export function PlayerProvider({ children }) {
         repeatMode,
         isOfflineReady,
         loadingTrack,
+        analyserNode,
+        eqEnabled,
+        eqPreset,
+        eqGains,
+        eqBands: EQ_BANDS,
+        eqPresets: EQ_PRESETS,
+        setEqEnabled,
+        applyEqPreset,
+        setEqBandGain,
+        resetEq,
         playTrack,
         togglePlay,
         nextTrack,
@@ -376,9 +569,13 @@ export function PlayerProvider({ children }) {
       {/* Persistent root-level audio element for uninterrupted background playback across routes and screen lock */}
       <audio
         ref={audioRef}
+        crossOrigin="anonymous"
         preload="auto"
         playsInline
-        onPlay={() => setIsPlaying(true)}
+        onPlay={() => {
+          setIsPlaying(true);
+          ensureAudioAnalyser();
+        }}
         onPause={() => setIsPlaying(false)}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}

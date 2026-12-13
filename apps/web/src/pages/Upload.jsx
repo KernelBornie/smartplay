@@ -189,6 +189,9 @@ export default function Upload() {
       if (uploadedSong?._id && !uploadedSong.offlineCreated) {
         saveAudioBlobOffline(uploadedSong, file).catch(() => {});
       }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('smartplay:songs-updated', { detail: { song: uploadedSong } }));
+      }
 
       if (uploadedSong?.offlineCreated) {
         setNeedsOnlineSignIn(true);

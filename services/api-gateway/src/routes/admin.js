@@ -68,11 +68,28 @@ function verifyRequestToken(req) {
   }
 }
 
-function adminAuth(req, res, next) {
+async function adminAuth(req, res, next) {
   try {
     const decoded = verifyRequestToken(req);
-    if (decoded.role !== 'admin') throw AppError.forbidden('Admin only');
-    req.user = decoded;
+    let effectiveRole = decoded.role;
+    let effectiveIsOwner = Boolean(decoded.isOwner);
+    if (!isDBConnected()) {
+      const liveUser = mockStore.users.find(
+        u => u._id === decoded.id || (decoded.email && u.email.toLowerCase() === decoded.email.toLowerCase())
+      );
+      if (liveUser) {
+        effectiveRole = liveUser.role;
+        effectiveIsOwner = Boolean(liveUser.isOwner);
+      }
+    } else if (decoded.id) {
+      const liveUser = await User.findById(decoded.id).select('role isOwner').lean();
+      if (liveUser) {
+        effectiveRole = liveUser.role;
+        effectiveIsOwner = Boolean(liveUser.isOwner);
+      }
+    }
+    if (effectiveRole !== 'admin') throw AppError.forbidden('Admin only');
+    req.user = { ...decoded, role: effectiveRole, isOwner: effectiveIsOwner };
     next();
   } catch (err) {
     next(err);
@@ -88,7 +105,12 @@ router.post('/promote-me', async (req, res, next) => {
       if (!user) throw AppError.notFound('User not found');
       user.role = 'admin';
       mockStore.saveStore();
-      return res.json({ success: true, message: 'You are now an admin', data: mockStore.sanitizeUser(user) });
+      const token = jwt.sign(
+        { id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner },
+        process.env.JWT_SECRET || 'dev-secret',
+        { expiresIn: '7d' }
+      );
+      return res.json({ success: true, message: 'You are now an admin', token, data: mockStore.sanitizeUser(user) });
     }
 
     const user = await User.findById(decoded.id);
@@ -97,8 +119,13 @@ router.post('/promote-me', async (req, res, next) => {
     user.role = 'admin';
     await user.save();
 
+    const token = jwt.sign(
+      { id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner },
+      process.env.JWT_SECRET || 'dev-secret',
+      { expiresIn: '7d' }
+    );
     logger.info(`User ${user.email} promoted to admin`);
-    res.json({ success: true, message: 'You are now an admin', data: user });
+    res.json({ success: true, message: 'You are now an admin', token, data: user });
   } catch (err) {
     next(err);
   }

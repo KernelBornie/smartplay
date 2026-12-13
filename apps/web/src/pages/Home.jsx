@@ -72,6 +72,10 @@ export default function Home() {
       })
       .catch(() => setTopCharts(getCachedCatalog()))
       .finally(() => setLoadingCharts(false));
+
+    const onCacheUpdate = () => refreshOfflineIds();
+    window.addEventListener('smartplay:offline-cache-updated', onCacheUpdate);
+    return () => window.removeEventListener('smartplay:offline-cache-updated', onCacheUpdate);
   }, []);
 
   const handlePlaySong = (song, list) => {
@@ -196,7 +200,9 @@ export default function Home() {
               {user ? 'Continue your musical journey' : 'Discover your sound — online or 100% offline'}
             </p>
             <div style={{ display: 'flex', gap: '16px', marginTop: '16px', color: '#aaa', flexWrap: 'wrap', alignItems: 'center' }}>
-              <span>📥 {offlineIds.size} songs ready offline</span>
+              <Link to="/downloads" style={{ color: '#1db954', fontWeight: '600', textDecoration: 'none' }}>
+                📥 {offlineIds.size} songs ready offline · Manage →
+              </Link>
               <button
                 onClick={handleSyncAll}
                 disabled={!!syncProgress}

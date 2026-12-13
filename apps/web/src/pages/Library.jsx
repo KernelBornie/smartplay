@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import SearchBar from '../components/SearchBar';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
+import OfflineDownloadManager from '../components/OfflineDownloadManager';
 import { resolveAssetUrl } from '../config';
 import {
   saveCatalogCache,
@@ -21,7 +22,7 @@ import {
 } from '../services/offlineStore';
 import { getSyncQueue, retrySyncQueue } from '../services/offlineEngine';
 
-export default function Library() {
+export default function Library({ initialTab = 'all' }) {
   const [songs, setSongs] = useState(() => getCachedCatalog());
   const [localSongs, setLocalSongs] = useState(() => getLocalSongs());
   const [loading, setLoading] = useState(false);
@@ -32,7 +33,7 @@ export default function Library() {
   const [importing, setImporting] = useState(false);
   const [deviceNotice, setDeviceNotice] = useState('');
   const [isDragging, setIsDragging] = useState(false);
-  const [activeTab, setActiveTab] = useState('all'); // 'all' | 'device' | 'offline'
+  const [activeTab, setActiveTab] = useState(initialTab); // 'all' | 'device' | 'offline' | 'downloads'
   const [searchQuery, setSearchQuery] = useState('');
   const [playlistTarget, setPlaylistTarget] = useState(null);
   const [queuedCount, setQueuedCount] = useState(() => getSyncQueue().length);
@@ -76,9 +77,20 @@ export default function Library() {
     const onQueueUpdate = (e) => {
       setQueuedCount(typeof e?.detail?.count === 'number' ? e.detail.count : getSyncQueue().length);
     };
+    const onCacheUpdate = () => {
+      refreshOfflineIds();
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
-    return () => window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+    window.addEventListener('smartplay:offline-cache-updated', onCacheUpdate);
+    return () => {
+      window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
+      window.removeEventListener('smartplay:offline-cache-updated', onCacheUpdate);
+    };
   }, []);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const handleRetryQueueSync = async () => {
     setRetryingQueue(true);
@@ -264,6 +276,21 @@ export default function Library() {
             ✓ Offline ({offlineIds.size})
           </button>
           <button
+            onClick={() => setActiveTab('downloads')}
+            style={{
+              padding: '8px 14px',
+              background: activeTab === 'downloads' ? '#1db954' : '#222',
+              color: activeTab === 'downloads' ? '#000' : '#fff',
+              border: '1px solid #333',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            📥 Download Manager
+          </button>
+          <button
             onClick={handleSyncAll}
             disabled={!!syncProgress || songs.length === 0}
             style={{
@@ -301,11 +328,13 @@ export default function Library() {
         </div>
       </div>
 
-      <SearchBar
-        query={searchQuery}
-        onChange={setSearchQuery}
-        resultCount={displayedSongs.length}
-      />
+      {activeTab !== 'downloads' && (
+        <SearchBar
+          query={searchQuery}
+          onChange={setSearchQuery}
+          resultCount={displayedSongs.length}
+        />
+      )}
 
       {/* Local Device Music Import Bar */}
       <div
@@ -468,7 +497,12 @@ export default function Library() {
         </div>
       )}
 
-      {loading && localSongs.length === 0 ? (
+      {activeTab === 'downloads' ? (
+        <OfflineDownloadManager
+          catalogSongs={songs}
+          onCacheChanged={refreshOfflineIds}
+        />
+      ) : loading && localSongs.length === 0 ? (
         <p style={{ color: '#888' }}>Loading...</p>
       ) : displayedSongs.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '48px 0' }}>

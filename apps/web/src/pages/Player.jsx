@@ -4,6 +4,8 @@ import api from '../services/api';
 import { usePlayer } from '../context/PlayerContext';
 import { getCachedCatalog, getLocalSongs, downloadSongFile } from '../services/offlineStore';
 import { resolveAssetUrl } from '../config';
+import AudioVisualizer from '../components/AudioVisualizer';
+import EqualizerPanel from '../components/EqualizerPanel';
 
 export default function Player() {
   const { id } = useParams();
@@ -65,6 +67,10 @@ export default function Player() {
       <h2 style={{ fontSize: '26px', marginBottom: '8px' }}>{activeSong?.title || 'Now Playing'}</h2>
       <p style={{ color: '#888', marginBottom: '20px' }}>{activeSong?.artistName || `Track ID: ${id}`}</p>
 
+      <div style={{ marginBottom: '20px' }}>
+        <AudioVisualizer variant="full" height={112} />
+      </div>
+
       <input
         type="range"
         min={0}
@@ -96,6 +102,8 @@ export default function Player() {
         </button>
         <Link to="/library" style={{ color: '#1db954' }}>← Back to Library</Link>
       </div>
+
+      <EqualizerPanel variant="inline" />
     </div>
   );
 }
