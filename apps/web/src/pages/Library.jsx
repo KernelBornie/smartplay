@@ -63,7 +63,7 @@ export default function Library({ initialTab = 'all' }) {
     refreshOfflineIds();
     setLocalSongs(getLocalSongs());
 
-    api.get('/api/music/songs')
+    api.get('/api/music/songs?mediaType=all')
       .then(res => {
         const list = res.data.data || [];
         if (list.length > 0) {
@@ -112,19 +112,30 @@ export default function Library({ initialTab = 'all' }) {
   };
 
   const allSongs = [...localSongs, ...songs];
+  const audioCount = allSongs.filter(s => !s.mediaType || s.mediaType === 'audio').length;
+  const videoCount = allSongs.filter(s => s.mediaType === 'video' || (s.mimeType || '').startsWith('video/')).length;
+  const podcastCount = allSongs.filter(s => s.mediaType === 'podcast').length;
+
   const tabSongs =
-    activeTab === 'device'
-      ? localSongs
-      : activeTab === 'offline'
-        ? allSongs.filter(s => offlineIds.has(s._id) || s.isLocal)
-        : allSongs;
+    activeTab === 'audio'
+      ? allSongs.filter(s => !s.mediaType || s.mediaType === 'audio')
+      : activeTab === 'video'
+        ? allSongs.filter(s => s.mediaType === 'video' || (s.mimeType || '').startsWith('video/'))
+        : activeTab === 'podcast'
+          ? allSongs.filter(s => s.mediaType === 'podcast')
+          : activeTab === 'device'
+            ? localSongs
+            : activeTab === 'offline'
+              ? allSongs.filter(s => offlineIds.has(s._id) || s.isLocal)
+              : allSongs;
 
   const q = searchQuery.trim().toLowerCase();
   const displayedSongs = q
     ? tabSongs.filter(
         (s) =>
           (s.title || '').toLowerCase().includes(q) ||
-          (s.artistName || '').toLowerCase().includes(q)
+          (s.artistName || '').toLowerCase().includes(q) ||
+          (s.showName || '').toLowerCase().includes(q)
       )
     : tabSongs;
 
@@ -145,16 +156,16 @@ export default function Library({ initialTab = 'all' }) {
       await refreshOfflineIds();
 
       if (imported.length === 0) {
-        setDeviceNotice('No supported audio files found (MP3, WAV, M4A, AAC, OGG, FLAC, OPUS).');
+        setDeviceNotice('No supported audio or video files found (MP3, WAV, M4A, MP4, WEBM, MOV, MKV).');
       } else {
-        setDeviceNotice(`Added ${imported.length} song${imported.length > 1 ? 's' : ''} from your device.`);
+        setDeviceNotice(`Added ${imported.length} media file${imported.length > 1 ? 's' : ''} from your device.`);
         setActiveTab('device');
         if (!currentTrack) {
           playTrack(imported[0], [...imported, ...updatedLocal.filter(s => !imported.some(i => i._id === s._id))]);
         }
       }
     } catch {
-      setDeviceNotice('Could not read selected audio files from device.');
+      setDeviceNotice('Could not read selected audio or video files from device.');
     } finally {
       setImporting(false);
     }
@@ -246,6 +257,51 @@ export default function Library({ initialTab = 'all' }) {
             }}
           >
             All ({allSongs.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('audio')}
+            style={{
+              padding: '8px 14px',
+              background: activeTab === 'audio' ? '#1db954' : '#222',
+              color: activeTab === 'audio' ? '#000' : '#fff',
+              border: '1px solid #333',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            🎵 Audio ({audioCount})
+          </button>
+          <button
+            onClick={() => setActiveTab('video')}
+            style={{
+              padding: '8px 14px',
+              background: activeTab === 'video' ? '#1db954' : '#222',
+              color: activeTab === 'video' ? '#000' : '#fff',
+              border: '1px solid #333',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            🎬 Videos ({videoCount})
+          </button>
+          <button
+            onClick={() => setActiveTab('podcast')}
+            style={{
+              padding: '8px 14px',
+              background: activeTab === 'podcast' ? '#1db954' : '#222',
+              color: activeTab === 'podcast' ? '#000' : '#fff',
+              border: '1px solid #333',
+              borderRadius: '20px',
+              fontWeight: 'bold',
+              fontSize: '13px',
+              cursor: 'pointer'
+            }}
+          >
+            🎙️ Podcasts ({podcastCount})
           </button>
           <button
             onClick={() => setActiveTab('device')}
@@ -365,10 +421,10 @@ export default function Library({ initialTab = 'all' }) {
       >
         <div>
           <div style={{ fontWeight: 'bold', fontSize: '15px', marginBottom: '4px' }}>
-            📱 Play Songs Saved on This Device
+            📱 Play Audio &amp; Videos Saved on This Device
           </div>
           <div style={{ color: '#999', fontSize: '13px' }}>
-            Select MP3, WAV, M4A, AAC, OGG, or FLAC files from your phone or computer — or drag & drop them here.
+            Select MP3, WAV, M4A, FLAC, MP4, WEBM, MOV, or MKV files from your phone or computer — or drag &amp; drop them here.
           </div>
         </div>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
@@ -386,7 +442,7 @@ export default function Library({ initialTab = 'all' }) {
               cursor: 'pointer'
             }}
           >
-            {importing ? 'Importing...' : '+ Pick Audio Files'}
+            {importing ? 'Importing...' : '+ Pick Audio / Video Files'}
           </button>
           <button
             onClick={handleScanFolder}
@@ -402,7 +458,7 @@ export default function Library({ initialTab = 'all' }) {
               cursor: 'pointer'
             }}
           >
-            📁 Scan Music Folder
+            📁 Scan Media Folder
           </button>
         </div>
 
@@ -410,7 +466,7 @@ export default function Library({ initialTab = 'all' }) {
           ref={fileInputRef}
           type="file"
           multiple
-          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+          accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma,.mp4,.m4v,.mov,.mkv,.avi,.ogv,.3gp"
           onChange={(e) => {
             handleImportFiles(e.target.files);
             e.target.value = '';
@@ -423,7 +479,7 @@ export default function Library({ initialTab = 'all' }) {
           multiple
           webkitdirectory=""
           directory=""
-          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+          accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma,.mp4,.m4v,.mov,.mkv,.avi,.ogv,.3gp"
           onChange={(e) => {
             handleImportFiles(e.target.files);
             e.target.value = '';
@@ -463,7 +519,7 @@ export default function Library({ initialTab = 'all' }) {
               borderRadius: '14px', margin: '0 auto 12px', display: 'flex', alignItems: 'center',
               justifyContent: 'center', fontSize: '42px'
             }}>
-              {currentTrack.isLocal ? '📱' : '🎵'}
+              {currentTrack.mediaType === 'video' ? '🎬' : currentTrack.mediaType === 'podcast' ? '🎙️' : currentTrack.isLocal ? '📱' : '🎵'}
             </div>
           )}
           <div style={{ fontSize: '18px', fontWeight: 'bold', marginBottom: '4px' }}>
@@ -552,7 +608,7 @@ export default function Library({ initialTab = 'all' }) {
                       width: '44px', height: '44px', background: song.isLocal ? '#1db95422' : '#333',
                       borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '20px'
                     }}>
-                      {song.isLocal ? '📱' : '🎵'}
+                      {song.mediaType === 'video' ? '🎬' : song.mediaType === 'podcast' ? '🎙️' : song.isLocal ? '📱' : '🎵'}
                     </div>
                   )}
                   <button onClick={() => playStream(song)} style={{
@@ -562,9 +618,21 @@ export default function Library({ initialTab = 'all' }) {
                     {isCurrent && isPlaying ? '⏸' : '▶'}
                   </button>
                   <div>
-                    <div style={{ fontWeight: 'bold' }}>{song.title}</div>
+                    <div style={{ fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span>{song.title}</span>
+                      {(song.mediaType === 'video' || (song.mimeType || '').startsWith('video/')) && (
+                        <span style={{ fontSize: '11px', padding: '1px 7px', borderRadius: '8px', background: '#3498db22', color: '#5dade2', border: '1px solid #3498db44' }}>
+                          🎬 Video
+                        </span>
+                      )}
+                      {song.mediaType === 'podcast' && (
+                        <span style={{ fontSize: '11px', padding: '1px 7px', borderRadius: '8px', background: '#9b59b622', color: '#bb86fc', border: '1px solid #9b59b644' }}>
+                          🎙️ Podcast
+                        </span>
+                      )}
+                    </div>
                     <div style={{ color: '#888', fontSize: '13px' }}>
-                      {song.artistName || 'Unknown'} · {song.isLocal ? 'Device File' : `${song.genre} · ${song.plays} plays`}
+                      {song.artistName || 'Unknown'} · {song.isLocal ? (song.mediaType === 'video' ? 'Device Video' : 'Device Audio') : `${song.showName || song.genre} · ${song.plays} plays`}
                       {song.isLocal ? (
                         <span style={{ color: '#1db954', marginLeft: '8px' }}>📱 On Device</span>
                       ) : isOffline ? (

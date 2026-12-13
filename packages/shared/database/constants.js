@@ -21,9 +21,20 @@ const GENRES = [
   'indie', 'latin', 'reggae', 'blues', 'punk'
 ];
 
+const VIDEO_EXTENSIONS = ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'ogv', '3gp'];
+
+const MEDIA_TYPES = {
+  AUDIO: 'audio',
+  VIDEO: 'video',
+  PODCAST: 'podcast'
+};
+
 const UPLOAD_LIMITS = {
-  MAX_FILE_SIZE_MB: 50,
-  ALLOWED_FORMATS: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'opus', 'webm', 'mp4', 'wma'],
+  MAX_FILE_SIZE_MB: 200,
+  ALLOWED_FORMATS: [
+    'mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'opus', 'wma',
+    ...VIDEO_EXTENSIONS
+  ],
   MAX_SONGS_PER_USER: 100,
   MAX_PLAYLIST_SIZE: 500
 };
@@ -53,6 +64,8 @@ module.exports = {
   COLLECTIONS,
   ROLES,
   GENRES,
+  VIDEO_EXTENSIONS,
+  MEDIA_TYPES,
   UPLOAD_LIMITS,
   SONG_STATUS,
   HTTP_STATUS

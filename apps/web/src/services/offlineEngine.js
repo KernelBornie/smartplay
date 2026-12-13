@@ -1,9 +1,13 @@
 import {
   FALLBACK_SONGS,
+  FALLBACK_PODCASTS,
+  isVideoFile,
   getCachedCatalog,
   saveCatalogCache,
   saveAudioBlobOffline,
   getOfflineAudioRecord,
+  fetchAndCacheSongOffline,
+  removeAudioOffline,
   synthesizeFallbackWavBlob,
   cachePendingSongMetadataIDB,
   removePendingSongMetadataIDB,
@@ -24,6 +28,8 @@ const SUB_CONFIG_KEY = 'smartplay_offline_sub_config_v1';
 const SUB_TRANSACTIONS_KEY = 'smartplay_offline_sub_transactions_v1';
 const SYNC_QUEUE_KEY = 'smartplay_sync_queue_v1';
 const LAST_SYNC_KEY = 'smartplay_last_sync_v1';
+const PLAYLISTS_KEY = 'smartplay_playlists_v1';
+const HISTORY_KEY_PREFIX = 'smartplay_listening_history_v1_';
 
 const DEFAULT_APP_SETTINGS = {
   siteName: 'SmartPlay',
@@ -256,7 +262,8 @@ function ensureInitialized() {
   const allSongs = readJSON(ALL_SONGS_KEY, null);
   if (!Array.isArray(allSongs) || allSongs.length === 0) {
     const base = getCachedCatalog();
-    const seeded = (base.length > 0 ? base : FALLBACK_SONGS).map((s) => ({
+    const combined = [...(base.length > 0 ? base : FALLBACK_SONGS), ...FALLBACK_PODCASTS];
+    const seeded = combined.map((s) => ({
       ...s,
       status: s.status || 'approved',
       createdAt: s.createdAt || new Date().toISOString()
@@ -264,8 +271,14 @@ function ensureInitialized() {
     writeJSON(ALL_SONGS_KEY, seeded);
     saveCatalogCache(seeded.filter((s) => s.status === 'approved'));
   } else {
-    const cleaned = dedupeSongsList(allSongs);
-    if (cleaned.length !== allSongs.length) {
+    const existingIds = new Set(allSongs.map((s) => s._id));
+    const missingPodcasts = FALLBACK_PODCASTS.filter((p) => !existingIds.has(p._id)).map((p) => ({
+      ...p,
+      status: 'approved',
+      createdAt: new Date().toISOString()
+    }));
+    const cleaned = dedupeSongsList(missingPodcasts.length > 0 ? [...allSongs, ...missingPodcasts] : allSongs);
+    if (cleaned.length !== allSongs.length || missingPodcasts.length > 0) {
       writeJSON(ALL_SONGS_KEY, cleaned);
     }
   }
@@ -557,12 +570,30 @@ export function getSyncQueue() {
 }
 
 export function enqueueSyncAction(action) {
-  const queue = getSyncQueue();
+  let queue = getSyncQueue();
   if (action?.type === 'UPLOAD_SONG' && action.songId) {
     const duplicate = queue.some(
       (q) => q.type === 'UPLOAD_SONG' && String(q.songId) === String(action.songId)
     );
     if (duplicate) return;
+  } else if (action?.type === 'BECOME_ARTIST') {
+    if (queue.some((q) => q.type === 'BECOME_ARTIST')) return;
+  } else if (action?.type === 'SYNC_PLAYLIST_UPSERT' && action.payload?.id) {
+    const pid = String(action.payload.id);
+    queue = queue.filter((q) => !(q.type === 'SYNC_PLAYLIST_UPSERT' && String(q.payload?.id) === pid));
+  } else if (action?.type === 'SYNC_PLAYLIST_DELETE' && action.payload?.id) {
+    const pid = String(action.payload.id);
+    queue = queue.filter(
+      (q) => !((q.type === 'SYNC_PLAYLIST_UPSERT' || q.type === 'SYNC_PLAYLIST_DELETE') && String(q.payload?.id) === pid)
+    );
+  } else if (action?.type === 'ARTIST_UPDATE_SONG' && action.payload?.songId) {
+    const sid = String(action.payload.songId);
+    queue = queue.filter((q) => !(q.type === 'ARTIST_UPDATE_SONG' && String(q.payload?.songId) === sid));
+  } else if (action?.type === 'ARTIST_DELETE_SONG' && action.payload?.songId) {
+    const sid = String(action.payload.songId);
+    queue = queue.filter(
+      (q) => !((q.type === 'ARTIST_UPDATE_SONG' || q.type === 'ARTIST_DELETE_SONG') && String(q.payload?.songId) === sid)
+    );
   }
   const entry = {
     id: genId('sync'),
@@ -575,7 +606,11 @@ export function enqueueSyncAction(action) {
   };
   queue.push(entry);
   writeJSON(SYNC_QUEUE_KEY, queue);
-  enqueueOfflineSubmissionIDB(entry).catch(() => {});
+  if (action?.type === 'SYNC_PLAYLIST_UPSERT' || action?.type === 'SYNC_PLAYLIST_DELETE' || action?.type === 'ARTIST_UPDATE_SONG' || action?.type === 'ARTIST_DELETE_SONG') {
+    replaceOfflineSyncQueueIDB(queue).catch(() => {});
+  } else {
+    enqueueOfflineSubmissionIDB(entry).catch(() => {});
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('smartplay:sync-queue-updated', { detail: { count: queue.length } }));
   }
@@ -863,6 +898,15 @@ export function hydrateFromOnlineResponse(url, method, data) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('smartplay:settings-updated', { detail: merged }));
       }
+    } else if (cleanUrl === '/api/music/songs/my-submissions' && Array.isArray(payload?.songs)) {
+      const existing = getAllOfflineSongs();
+      const map = new Map(existing.map((s) => [String(s._id), s]));
+      payload.songs.forEach((s) => {
+        if (s && s._id) map.set(String(s._id), s);
+      });
+      saveAllOfflineSongs(Array.from(map.values()));
+    } else if (cleanUrl === '/auth/become-artist' && payload?.user) {
+      hydrateUserFromOnline(payload.user);
     }
   } catch {}
 }
@@ -951,28 +995,29 @@ export async function extractClientAudioMetadata(file) {
     }
   } catch {}
 
-  if (typeof Audio !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+  if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     try {
+      const isVid = isVideoFile(file);
       const dur = await new Promise((resolve) => {
-        const audio = new Audio();
+        const mediaEl = isVid ? document.createElement('video') : new Audio();
         const objectUrl = URL.createObjectURL(file);
         const timer = setTimeout(() => {
           URL.revokeObjectURL(objectUrl);
           resolve(0);
-        }, 1200);
-        audio.preload = 'metadata';
-        audio.onloadedmetadata = () => {
+        }, 1800);
+        mediaEl.preload = 'metadata';
+        mediaEl.onloadedmetadata = () => {
           clearTimeout(timer);
-          const d = Number.isFinite(audio.duration) ? Math.round(audio.duration) : 0;
+          const d = Number.isFinite(mediaEl.duration) ? Math.round(mediaEl.duration) : 0;
           URL.revokeObjectURL(objectUrl);
           resolve(d);
         };
-        audio.onerror = () => {
+        mediaEl.onerror = () => {
           clearTimeout(timer);
           URL.revokeObjectURL(objectUrl);
           resolve(0);
         };
-        audio.src = objectUrl;
+        mediaEl.src = objectUrl;
       });
       if (dur > 0) meta.duration = dur;
     } catch {}
@@ -984,10 +1029,21 @@ export async function extractClientAudioMetadata(file) {
   return meta;
 }
 
-export async function uploadSongOffline({ title, genre, album, file, coverDataUrl = '' }) {
+export async function uploadSongOffline({
+  title,
+  genre,
+  album,
+  file,
+  coverDataUrl = '',
+  mediaType = '',
+  showName = '',
+  episodeNumber = 1,
+  category = '',
+  description = ''
+}) {
   ensureInitialized();
   if (!title || !title.trim()) throw makeHttpError(400, 'Title is required');
-  if (!file) throw makeHttpError(400, 'Audio file is required');
+  if (!file) throw makeHttpError(400, 'Media file is required');
 
   const currentUser = getCurrentOfflineUser();
   if (!currentUser) throw makeHttpError(401, 'Please login to upload');
@@ -998,12 +1054,16 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
   }
 
   const audioMeta = await extractClientAudioMetadata(file);
+  const resolvedMediaType =
+    mediaType === 'podcast' || mediaType === 'video' || mediaType === 'audio'
+      ? mediaType
+      : (isVideoFile(file) ? 'video' : 'audio');
   const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';
   const artistName = currentUser.username || (currentUser.email ? currentUser.email.split('@')[0] : 'Artist');
   const candidateKey = normalizeTrackKey({ title: title.trim(), artistName });
   const existingSongs = getAllOfflineSongs();
   const existingDup = existingSongs.find(
-    (s) => String(s._id).startsWith('off_') && normalizeTrackKey(s) === candidateKey
+    (s) => String(s._id).startsWith('off_') && normalizeTrackKey(s) === candidateKey && (s.mediaType || 'audio') === resolvedMediaType
   );
   if (existingDup) {
     await saveAudioBlobOffline(existingDup, file).catch(() => {});
@@ -1011,6 +1071,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
   }
 
   const songId = genId('off_song');
+  const defaultMime = resolvedMediaType === 'video' ? 'video/mp4' : 'audio/mpeg';
   const song = {
     _id: songId,
     title: title.trim(),
@@ -1018,7 +1079,12 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
     artistEmail: currentUser.email || '',
     artistName,
     genre: genre || 'other',
-    album: (album || '').trim(),
+    album: (album || (resolvedMediaType === 'podcast' ? showName : '') || '').trim(),
+    mediaType: resolvedMediaType,
+    showName: (showName || '').trim(),
+    episodeNumber: Number(episodeNumber) || 1,
+    category: (category || '').trim(),
+    description: (description || '').trim(),
     fileUrl: '',
     coverImage: coverDataUrl || '',
     status: initialStatus,
@@ -1030,8 +1096,8 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
     duration: audioMeta.duration || 0,
     fileSize: audioMeta.fileSize || file.size || 0,
     bitRate: audioMeta.bitRate || 0,
-    mimeType: file.type || 'audio/mpeg',
-    fileName: file.name || `${title.trim()}.mp3`,
+    mimeType: file.type || defaultMime,
+    fileName: file.name || `${title.trim()}.${resolvedMediaType === 'video' ? 'mp4' : 'mp3'}`,
     offlineCreated: true,
     createdAt: new Date().toISOString()
   };
@@ -1047,7 +1113,7 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
     targetId: song._id,
     targetTitle: song.title,
     actor: currentUser,
-    details: `${currentUser.username || 'Artist'} uploaded "${song.title}" offline (${initialStatus})`
+    details: `${currentUser.username || 'Artist'} uploaded ${resolvedMediaType} "${song.title}" offline (${initialStatus})`
   });
 
   enqueueSyncAction({
@@ -1057,6 +1123,13 @@ export async function uploadSongOffline({ title, genre, album, file, coverDataUr
       title: song.title,
       genre: song.genre,
       album: song.album,
+      mediaType: song.mediaType,
+      showName: song.showName,
+      episodeNumber: song.episodeNumber,
+      category: song.category,
+      description: song.description,
+      fileName: song.fileName,
+      mimeType: song.mimeType,
       artistName: song.artistName,
       artistEmail: song.artistEmail,
       duration: song.duration,
@@ -1453,6 +1526,32 @@ export async function handleOfflineRequest(config) {
     return ok({ success: true, data: populateUserPlan(updatedUser) });
   }
 
+  if (path === '/auth/become-artist' && method === 'POST') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Unauthorized');
+    const users = readJSON(USERS_KEY, DEFAULT_USERS);
+    const idx = users.findIndex((u) => u._id === user._id);
+    const nextRole = user.role === 'admin' ? 'admin' : 'artist';
+    const updatedUser = { ...user, role: nextRole };
+    if (idx >= 0) users[idx] = updatedUser;
+    else users.push(updatedUser);
+    writeJSON(USERS_KEY, users);
+
+    const existingToken = getStoredToken();
+    const nextToken = existingToken && !existingToken.startsWith('offline.') ? existingToken : makeOfflineToken(updatedUser);
+    const sessionUser = {
+      id: updatedUser._id,
+      username: updatedUser.username,
+      email: updatedUser.email,
+      role: updatedUser.role,
+      isOwner: !!updatedUser.isOwner,
+      profilePicture: updatedUser.profilePicture || ''
+    };
+    saveStoredSession(nextToken, sessionUser);
+    enqueueSyncAction({ type: 'BECOME_ARTIST', payload: {} });
+    return ok({ success: true, data: { token: nextToken, user: populateUserPlan(updatedUser) } });
+  }
+
   if (path === '/auth/plans' && method === 'GET') {
     return ok({ success: true, data: readJSON(PLANS_KEY, DEFAULT_PLANS) });
   }
@@ -1535,11 +1634,65 @@ export async function handleOfflineRequest(config) {
     return ok({ success: true, data: populateUserPlan(updatedUser) });
   }
 
-  // ── MUSIC ──
+  // ── PODCASTS & MUSIC ──
+  if (path === '/api/podcasts' && method === 'GET') {
+    const category = (query.category || '').trim().toLowerCase();
+    const show = (query.show || '').trim().toLowerCase();
+    const search = (query.search || '').trim().toLowerCase();
+    const allApproved = getAllOfflineSongs().filter(
+      (s) => (s.status || 'approved') === 'approved' && s.mediaType === 'podcast'
+    );
+    const categories = Array.from(new Set(allApproved.map((ep) => ep.category || 'Talk & Stories').filter(Boolean))).sort();
+    const showMap = new Map();
+    allApproved.forEach((ep) => {
+      const name = ep.showName || ep.album || ep.artistName || 'SmartPlay Podcast';
+      const existing = showMap.get(name) || {
+        name,
+        host: ep.artistName || 'Creator',
+        category: ep.category || 'Talk & Stories',
+        coverImage: ep.coverImage || '/backgrounds/bg4.jpg',
+        episodeCount: 0,
+        totalPlays: 0,
+        latestAt: ep.createdAt
+      };
+      existing.episodeCount += 1;
+      existing.totalPlays += ep.plays || 0;
+      if (!existing.coverImage && ep.coverImage) existing.coverImage = ep.coverImage;
+      showMap.set(name, existing);
+    });
+
+    let episodes = allApproved;
+    if (category && category !== 'all') {
+      episodes = episodes.filter((ep) => (ep.category || '').toLowerCase() === category);
+    }
+    if (show) {
+      episodes = episodes.filter((ep) => (ep.showName || ep.album || '').toLowerCase() === show);
+    }
+    if (search) {
+      episodes = episodes.filter(
+        (ep) =>
+          (ep.title || '').toLowerCase().includes(search) ||
+          (ep.showName || '').toLowerCase().includes(search) ||
+          (ep.artistName || '').toLowerCase().includes(search) ||
+          (ep.description || '').toLowerCase().includes(search)
+      );
+    }
+    episodes = episodes.slice().sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    return ok({
+      success: true,
+      data: {
+        episodes,
+        shows: Array.from(showMap.values()).sort((a, b) => b.totalPlays - a.totalPlays),
+        categories
+      }
+    });
+  }
+
   if (path === '/api/music/songs/trending' && method === 'GET') {
     const limit = parseInt(query.limit, 10) || 10;
+    const includePodcasts = query.includePodcasts === '1';
     const songs = getAllOfflineSongs()
-      .filter((s) => (s.status || 'approved') === 'approved')
+      .filter((s) => (s.status || 'approved') === 'approved' && (includePodcasts || s.mediaType !== 'podcast'))
       .slice()
       .sort((a, b) => (b.plays || 0) - (a.plays || 0))
       .slice(0, limit);
@@ -1547,8 +1700,9 @@ export async function handleOfflineRequest(config) {
   }
 
   if (path === '/api/music/songs/charts' && method === 'GET') {
+    const includePodcasts = query.includePodcasts === '1';
     const songs = getAllOfflineSongs()
-      .filter((s) => (s.status || 'approved') === 'approved')
+      .filter((s) => (s.status || 'approved') === 'approved' && (includePodcasts || s.mediaType !== 'podcast'))
       .slice()
       .sort((a, b) => (b.plays || 0) - (a.plays || 0))
       .slice(0, 50);
@@ -1557,13 +1711,16 @@ export async function handleOfflineRequest(config) {
 
   if (path === '/api/music/songs/search' && method === 'GET') {
     const q = (query.q || '').trim().toLowerCase();
+    const mediaType = query.mediaType;
     const songs = q
       ? getAllOfflineSongs().filter(
           (s) =>
             (s.status || 'approved') === 'approved' &&
+            (!mediaType || mediaType === 'all' || (s.mediaType || 'audio') === mediaType) &&
             ((s.title || '').toLowerCase().includes(q) ||
               (s.artistName || '').toLowerCase().includes(q) ||
-              (s.genre || '').toLowerCase().includes(q))
+              (s.genre || '').toLowerCase().includes(q) ||
+              (s.showName || '').toLowerCase().includes(q))
         )
       : [];
     return ok({ success: true, data: songs.slice(0, 20) });
@@ -1572,8 +1729,14 @@ export async function handleOfflineRequest(config) {
   if (path === '/api/music/songs' && method === 'GET') {
     const genre = query.genre;
     const search = query.search;
+    const mediaType = query.mediaType;
     const limit = parseInt(query.limit, 10) || 50;
     let filtered = getAllOfflineSongs().filter((s) => (s.status || 'approved') === 'approved');
+    if (mediaType && mediaType !== 'all') {
+      filtered = filtered.filter((s) => (s.mediaType || 'audio') === mediaType);
+    } else if (!mediaType) {
+      filtered = filtered.filter((s) => (s.mediaType || 'audio') !== 'podcast');
+    }
     if (genre) filtered = filtered.filter((s) => (s.genre || '').toLowerCase() === genre.toLowerCase());
     if (search) {
       const sLower = search.toLowerCase();
@@ -1590,6 +1753,11 @@ export async function handleOfflineRequest(config) {
     let title = body.title || '';
     let genre = body.genre || 'other';
     let album = body.album || '';
+    let mediaType = body.mediaType || '';
+    let showName = body.showName || '';
+    let episodeNumber = body.episodeNumber || 1;
+    let category = body.category || '';
+    let description = body.description || '';
     let file = body.file || null;
     let coverDataUrl = body.coverDataUrl || '';
 
@@ -1597,6 +1765,11 @@ export async function handleOfflineRequest(config) {
       title = String(config.data.get('title') || '');
       genre = String(config.data.get('genre') || 'other');
       album = String(config.data.get('album') || '');
+      mediaType = String(config.data.get('mediaType') || '');
+      showName = String(config.data.get('showName') || '');
+      episodeNumber = Number(config.data.get('episodeNumber') || 1);
+      category = String(config.data.get('category') || '');
+      description = String(config.data.get('description') || '');
       file = config.data.get('file');
       const coverFile = config.data.get('cover');
       if (coverFile && typeof coverFile.arrayBuffer === 'function') {
@@ -1606,17 +1779,249 @@ export async function handleOfflineRequest(config) {
       }
     }
 
-    const song = await uploadSongOffline({ title, genre, album, file, coverDataUrl });
+    const song = await uploadSongOffline({
+      title,
+      genre,
+      album,
+      file,
+      coverDataUrl,
+      mediaType,
+      showName,
+      episodeNumber,
+      category,
+      description
+    });
     if (typeof config.onUploadProgress === 'function') {
       try { config.onUploadProgress({ loaded: 1, total: 1 }); } catch {}
     }
     return ok({
       success: true,
       message: song.status === 'approved'
-        ? 'Song saved offline & published to your library!'
-        : 'Song saved offline & queued for admin approval!',
+        ? 'Media saved offline & published to your library!'
+        : 'Media saved offline & queued for admin approval!',
       data: song
     });
+  }
+
+  if (path === '/api/music/songs/my-submissions' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Please login to view your submissions');
+    const emailLower = (user.email || '').toLowerCase();
+    const allSongs = sortSongsNewestFirst(dedupeSongsList(getAllOfflineSongs()));
+    const mySongs = allSongs.filter(
+      (s) =>
+        String(s.artist || '') === String(user._id) ||
+        (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower) ||
+        (user.username && s.artistName && s.artistName.toLowerCase() === user.username.toLowerCase())
+    );
+    const stats = {
+      totalTracks: mySongs.length,
+      approvedCount: mySongs.filter((s) => (s.status || 'approved') === 'approved').length,
+      pendingCount: mySongs.filter((s) => s.status === 'pending').length,
+      rejectedCount: mySongs.filter((s) => s.status === 'rejected').length,
+      totalPlays: mySongs.reduce((sum, s) => sum + (s.plays || 0), 0),
+      totalDownloads: mySongs.reduce((sum, s) => sum + (s.downloads || 0), 0),
+      totalEarnings: Number((user.totalEarnings ?? mySongs.reduce((sum, s) => sum + (s.revenue || 0), 0)).toFixed(2))
+    };
+    return ok({ success: true, data: { songs: mySongs, stats } });
+  }
+
+  if (path === '/api/music/songs/history/me' && method === 'GET') {
+    const user = getCurrentOfflineUser();
+    const idKey = user?._id || user?.email || 'guest';
+    const histKey = `${HISTORY_KEY_PREFIX}${String(idKey).toLowerCase().replace(/[^a-z0-9@._-]/g, '_')}`;
+    const entries = readJSON(histKey, []);
+    const genreCounts = new Map();
+    const trackCounts = new Map();
+    const artistCounts = new Map();
+    let totalListeningSeconds = 0;
+
+    entries.forEach((item) => {
+      const songId = String(item.songId || item.song?._id || '');
+      const title = item.title || item.song?.title || 'Untitled Track';
+      const artistName = item.artistName || item.song?.artistName || 'Unknown Artist';
+      const genre = String(item.genre || item.song?.genre || 'other').toLowerCase();
+      const duration = Number(item.duration || item.song?.duration || 180);
+      const playedAt = item.playedAt || item.createdAt || new Date().toISOString();
+      totalListeningSeconds += duration;
+      genreCounts.set(genre, (genreCounts.get(genre) || 0) + 1);
+      artistCounts.set(artistName, (artistCounts.get(artistName) || 0) + 1);
+      if (songId) {
+        const prev = trackCounts.get(songId) || {
+          _id: songId,
+          title,
+          artistName,
+          genre,
+          coverImage: item.coverImage || item.song?.coverImage || '',
+          album: item.album || item.song?.album || '',
+          playCount: 0,
+          lastPlayedAt: playedAt
+        };
+        prev.playCount += 1;
+        trackCounts.set(songId, prev);
+      }
+    });
+    const totalPlays = entries.length;
+    return ok({
+      success: true,
+      data: {
+        totalPlays,
+        uniqueTracks: trackCounts.size,
+        totalListeningSeconds,
+        favoriteGenres: Array.from(genreCounts.entries())
+          .map(([g, plays]) => ({ genre: g, plays, percentage: totalPlays > 0 ? Math.round((plays / totalPlays) * 100) : 0 }))
+          .sort((a, b) => b.plays - a.plays),
+        topTracks: Array.from(trackCounts.values()).sort((a, b) => b.playCount - a.playCount).slice(0, 10),
+        topArtists: Array.from(artistCounts.entries()).map(([name, plays]) => ({ artistName: name, plays })).sort((a, b) => b.plays - a.plays).slice(0, 6),
+        history: entries.slice(0, 50)
+      }
+    });
+  }
+
+  if (path === '/api/music/songs/history/record' && method === 'POST') {
+    recordOfflineStreamOrDownload(body.songId, 'stream');
+    return ok({ success: true });
+  }
+
+  if (path === '/api/music/songs/history/me' && method === 'DELETE') {
+    const user = getCurrentOfflineUser();
+    const idKey = user?._id || user?.email || 'guest';
+    const histKey = `${HISTORY_KEY_PREFIX}${String(idKey).toLowerCase().replace(/[^a-z0-9@._-]/g, '_')}`;
+    writeJSON(histKey, []);
+    return ok({ success: true });
+  }
+
+  if (path === '/api/music/songs/playlists' && method === 'GET') {
+    const list = readJSON(PLAYLISTS_KEY, []);
+    return ok({ success: true, data: Array.isArray(list) ? list : [] });
+  }
+
+  if (path.startsWith('/api/music/songs/playlists/shared/') && method === 'GET') {
+    const pid = decodeURIComponent(path.split('/').pop() || '');
+    const list = readJSON(PLAYLISTS_KEY, []);
+    const found = (Array.isArray(list) ? list : []).find((pl) => pl.id === pid);
+    if (!found) throw makeHttpError(404, 'Shared playlist not found offline');
+    return ok({ success: true, data: found });
+  }
+
+  if (path === '/api/music/songs/playlists' && method === 'POST') {
+    const trimmedName = String(body.name || '').trim();
+    if (!trimmedName) throw makeHttpError(400, 'Playlist name is required');
+    const list = readJSON(PLAYLISTS_KEY, []);
+    const now = new Date().toISOString();
+    const pid = body.id ? String(body.id) : genId('pl');
+    const sanitizedSongs = Array.isArray(body.songs) ? body.songs : [];
+    const idx = list.findIndex((p) => p.id === pid);
+    const entry = {
+      id: pid,
+      name: trimmedName,
+      description: String(body.description || '').trim(),
+      songs: sanitizedSongs,
+      createdAt: idx >= 0 ? list[idx].createdAt || now : now,
+      updatedAt: now
+    };
+    if (idx >= 0) list[idx] = entry;
+    else list.unshift(entry);
+    writeJSON(PLAYLISTS_KEY, list);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:playlists-updated', { detail: { action: 'upsert', playlistId: pid } }));
+    }
+    enqueueSyncAction({ type: 'SYNC_PLAYLIST_UPSERT', payload: entry });
+    return ok({ success: true, data: entry });
+  }
+
+  if (path.startsWith('/api/music/songs/playlists/') && method === 'PUT') {
+    const pid = decodeURIComponent(path.split('/').pop() || '');
+    const list = readJSON(PLAYLISTS_KEY, []);
+    const idx = list.findIndex((p) => p.id === pid);
+    if (idx === -1) throw makeHttpError(404, 'Playlist not found');
+    const updated = {
+      ...list[idx],
+      ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+      ...(typeof body.description === 'string' ? { description: body.description.trim() } : {}),
+      ...(Array.isArray(body.songs) ? { songs: body.songs } : {}),
+      updatedAt: new Date().toISOString()
+    };
+    list[idx] = updated;
+    writeJSON(PLAYLISTS_KEY, list);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:playlists-updated', { detail: { action: 'update', playlistId: pid } }));
+    }
+    enqueueSyncAction({ type: 'SYNC_PLAYLIST_UPSERT', payload: updated });
+    return ok({ success: true, data: updated });
+  }
+
+  if (path.startsWith('/api/music/songs/playlists/') && method === 'DELETE') {
+    const pid = decodeURIComponent(path.split('/').pop() || '');
+    const list = readJSON(PLAYLISTS_KEY, []);
+    const next = list.filter((p) => p.id !== pid);
+    if (next.length === list.length) throw makeHttpError(404, 'Playlist not found');
+    writeJSON(PLAYLISTS_KEY, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:playlists-updated', { detail: { action: 'delete', playlistId: pid } }));
+    }
+    enqueueSyncAction({ type: 'SYNC_PLAYLIST_DELETE', payload: { id: pid } });
+    return ok({ success: true, message: 'Playlist deleted' });
+  }
+
+  if (path.startsWith('/api/music/songs/') && method === 'PUT') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Login required');
+    const id = path.split('/').pop();
+    const songs = getAllOfflineSongs();
+    const idx = songs.findIndex((s) => s._id === id);
+    if (idx === -1) throw makeHttpError(404, 'Song not found');
+    const settings = getAppSettingsOffline();
+    const next = { ...songs[idx] };
+    if (typeof body.title === 'string' && body.title.trim()) next.title = body.title.trim();
+    if (typeof body.genre === 'string' && body.genre.trim()) next.genre = body.genre.trim();
+    if (typeof body.album === 'string') next.album = body.album.trim();
+    if (body.resubmit) {
+      next.status = settings.autoApproveSongs ? 'approved' : 'pending';
+    }
+    songs[idx] = next;
+    saveAllOfflineSongs(songs);
+    if (String(id).startsWith('off_')) {
+      cachePendingSongMetadataIDB(next).catch(() => {});
+    } else {
+      enqueueSyncAction({
+        type: 'ARTIST_UPDATE_SONG',
+        payload: {
+          songId: id,
+          updates: {
+            ...(body.title !== undefined ? { title: next.title } : {}),
+            ...(body.genre !== undefined ? { genre: next.genre } : {}),
+            ...(body.album !== undefined ? { album: next.album } : {}),
+            ...(body.resubmit ? { resubmit: true } : {})
+          }
+        }
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:songs-updated', { detail: { song: next } }));
+    }
+    return ok({ success: true, data: next });
+  }
+
+  if (path.startsWith('/api/music/songs/') && method === 'DELETE') {
+    const user = getCurrentOfflineUser();
+    if (!user) throw makeHttpError(401, 'Login required');
+    const id = path.split('/').pop();
+    const songs = getAllOfflineSongs();
+    const remaining = songs.filter((s) => s._id !== id);
+    if (remaining.length === songs.length) throw makeHttpError(404, 'Song not found');
+    saveAllOfflineSongs(remaining);
+    removeAudioOffline(id).catch(() => {});
+    if (String(id).startsWith('off_')) {
+      removePendingSongMetadataIDB(id).catch(() => {});
+      removeQueuedUploadsBySongIds([id]);
+    } else {
+      enqueueSyncAction({ type: 'ARTIST_DELETE_SONG', payload: { songId: id } });
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:songs-updated'));
+    }
+    return ok({ success: true, message: 'Track removed' });
   }
 
   if (path.startsWith('/api/music/songs/') && method === 'GET' && !path.includes('/stream/') && !path.includes('/download/')) {
@@ -2188,11 +2593,33 @@ export async function flushSyncQueueDetailed(apiClient, options = {}) {
 
           const fd = new FormData();
           const safeTitle = item.payload?.title || localSong?.title || 'track';
-          const ext = uploadBlob.type && uploadBlob.type.includes('wav') ? 'wav' : 'mp3';
+          const origName = item.payload?.fileName || localSong?.fileName || '';
+          const rawExt = origName.includes('.') ? origName.split('.').pop().toLowerCase() : '';
+          const mimeLower = (uploadBlob.type || item.payload?.mimeType || '').toLowerCase();
+          const ext =
+            rawExt ||
+            (mimeLower.includes('mp4') ? 'mp4' :
+              mimeLower.includes('webm') ? 'webm' :
+              mimeLower.includes('quicktime') ? 'mov' :
+              mimeLower.includes('wav') ? 'wav' : 'mp3');
           fd.append('file', uploadBlob, `${safeTitle}.${ext}`);
           fd.append('title', safeTitle);
           fd.append('genre', item.payload?.genre || localSong?.genre || 'other');
           fd.append('album', item.payload?.album || localSong?.album || '');
+          const resolvedType = item.payload?.mediaType || localSong?.mediaType || (mimeLower.startsWith('video/') ? 'video' : 'audio');
+          fd.append('mediaType', resolvedType);
+          if (item.payload?.showName || localSong?.showName) {
+            fd.append('showName', item.payload?.showName || localSong.showName);
+          }
+          if (item.payload?.episodeNumber || localSong?.episodeNumber) {
+            fd.append('episodeNumber', String(item.payload?.episodeNumber || localSong.episodeNumber));
+          }
+          if (item.payload?.category || localSong?.category) {
+            fd.append('category', item.payload?.category || localSong.category);
+          }
+          if (item.payload?.description || localSong?.description) {
+            fd.append('description', item.payload?.description || localSong.description);
+          }
           if (item.payload?.artistName || localSong?.artistName) {
             fd.append('artistName', item.payload?.artistName || localSong.artistName);
           }
@@ -2270,6 +2697,24 @@ export async function flushSyncQueueDetailed(apiClient, options = {}) {
           syncedCount += 1;
         } else if (item.type === 'ADMIN_UPDATE_SETTINGS') {
           await apiClient.put('/admin/settings', item.payload, syncConfig);
+          syncedCount += 1;
+        } else if (item.type === 'BECOME_ARTIST') {
+          const res = await apiClient.post('/auth/become-artist', {}, syncConfig);
+          const nextUser = res?.data?.data?.user;
+          const nextTok = res?.data?.data?.token;
+          if (nextUser) saveStoredSession(nextTok || null, nextUser);
+          syncedCount += 1;
+        } else if (item.type === 'ARTIST_UPDATE_SONG') {
+          await apiClient.put(`/api/music/songs/${item.payload.songId}`, item.payload.updates, syncConfig);
+          syncedCount += 1;
+        } else if (item.type === 'ARTIST_DELETE_SONG') {
+          await apiClient.delete(`/api/music/songs/${item.payload.songId}`, syncConfig);
+          syncedCount += 1;
+        } else if (item.type === 'SYNC_PLAYLIST_UPSERT') {
+          await apiClient.post('/api/music/songs/playlists', item.payload, syncConfig);
+          syncedCount += 1;
+        } else if (item.type === 'SYNC_PLAYLIST_DELETE') {
+          await apiClient.delete(`/api/music/songs/playlists/${encodeURIComponent(item.payload.id)}`, syncConfig);
           syncedCount += 1;
         }
       } catch (err) {
@@ -2369,4 +2814,108 @@ export async function retrySyncQueue(apiClient, songId = null) {
 export async function flushSyncQueue(apiClient) {
   const res = await flushSyncQueueDetailed(apiClient);
   return res?.syncedCount || 0;
+}
+
+let lastWarmTimestamp = 0;
+let activeWarmPromise = null;
+
+export async function warmOfflineCache(apiClient, { force = false, cacheAllAudio = true } = {}) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { skipped: true, reason: 'offline' };
+  }
+  const now = Date.now();
+  if (!force && activeWarmPromise) return activeWarmPromise;
+  if (!force && now - lastWarmTimestamp < 180000) {
+    return { skipped: true, reason: 'recent' };
+  }
+
+  activeWarmPromise = (async () => {
+    lastWarmTimestamp = Date.now();
+    let songsCached = 0;
+    let assetsCached = 0;
+
+    try {
+      const publicFetches = [
+        apiClient.get('/api/music/songs?limit=100').catch(() => null),
+        apiClient.get('/api/music/songs/trending').catch(() => null),
+        apiClient.get('/admin/public-settings').catch(() => null),
+        apiClient.get('/api/subscriptions/config').catch(() => null)
+      ];
+
+      const token = getStoredToken();
+      if (token && !token.startsWith('offline.')) {
+        publicFetches.push(
+          apiClient.get('/auth/profile').catch(() => null),
+          apiClient.get('/api/music/songs/playlists').catch(() => null),
+          apiClient.get('/api/music/songs/history/me').catch(() => null)
+        );
+      }
+
+      const [songsRes] = await Promise.all(publicFetches);
+      const catalog = Array.isArray(songsRes?.data?.data) && songsRes.data.data.length > 0
+        ? songsRes.data.data
+        : getCachedCatalog();
+
+      // Warm browser Cache Storage with backgrounds, PWA icons, and catalog cover art
+      if (typeof caches !== 'undefined') {
+        const assetUrls = new Set([
+          '/backgrounds/bg1.jpg',
+          '/backgrounds/bg2.jpg',
+          '/backgrounds/bg3.jpg',
+          '/backgrounds/bg4.jpg',
+          '/backgrounds/bg5.jpg',
+          '/backgrounds/bg6.jpg',
+          '/backgrounds/bg7.jpg',
+          '/icon.svg',
+          '/pwa-192x192.png',
+          '/pwa-512x512.png',
+          '/apple-touch-icon.png'
+        ]);
+        catalog.forEach((s) => {
+          if (s?.coverImage && (s.coverImage.startsWith('/') || s.coverImage.startsWith('http'))) {
+            assetUrls.add(s.coverImage);
+          }
+        });
+        const cache = await caches.open('smartplay-assets-offline').catch(() => null);
+        if (cache) {
+          for (const assetUrl of assetUrls) {
+            try {
+              const matched = await cache.match(assetUrl);
+              if (!matched) {
+                const resp = await fetch(assetUrl);
+                if (resp.ok) {
+                  await cache.put(assetUrl, resp);
+                  assetsCached += 1;
+                }
+              }
+            } catch {}
+          }
+        }
+      }
+
+      // Auto-cache catalog audio into IndexedDB sequentially so unclicked tracks work offline too
+      if (cacheAllAudio && Array.isArray(catalog)) {
+        const limitList = catalog.filter((s) => s?._id && !s.isLocal).slice(0, 30);
+        for (const song of limitList) {
+          try {
+            const existing = await getOfflineAudioRecord(song._id);
+            if (!existing?.blob) {
+              await fetchAndCacheSongOffline(song);
+              songsCached += 1;
+            }
+          } catch {}
+        }
+      }
+    } finally {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('smartplay:offline-warmed', { detail: { songsCached, assetsCached } }));
+      }
+    }
+
+    return { songsCached, assetsCached };
+  })().finally(() => {
+    activeWarmPromise = null;
+  });
+
+  return activeWarmPromise;
 }

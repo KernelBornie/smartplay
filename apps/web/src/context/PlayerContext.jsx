@@ -21,6 +21,7 @@ const AUDIO_SETTINGS_KEY = 'smartplay_audio_settings_v1';
 
 export const SLEEP_TIMER_PRESETS = [5, 15, 30, 45, 60];
 export const CROSSFADE_PRESETS = [0, 2, 4, 6, 8, 12];
+export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
 
 function loadInitialPlayerViewMode() {
   try {
@@ -118,6 +119,11 @@ export function PlayerProvider({ children }) {
   const [loadingTrack, setLoadingTrack] = useState(false);
   const [analyserNode, setAnalyserNode] = useState(null);
   const [playerViewMode, setPlayerViewModeState] = useState(() => loadInitialPlayerViewMode());
+  const [activeDeckState, setActiveDeckState] = useState('A');
+  const [videoViewMode, setVideoViewMode] = useState('floating'); // 'floating' | 'cinema' | 'minimized'
+  const [playbackRate, setPlaybackRateState] = useState(1);
+  const playbackRateRef = useRef(1);
+  const [videoNotice, setVideoNotice] = useState('');
 
   // Sleep Timer state
   const [sleepTimerMode, setSleepTimerMode] = useState('off'); // 'off' | 'duration' | 'end_of_track'
@@ -442,6 +448,8 @@ export function PlayerProvider({ children }) {
     preloadedRef.current = null;
     loadedTrackIdRef.current = nextSong._id;
     activeDeckRef.current = inDeck;
+    setActiveDeckState(inDeck);
+    inEl.playbackRate = playbackRateRef.current;
 
     const fadeMs = Math.max(0, Math.round(fadeSeconds * 1000));
     inEl.currentTime = 0;
@@ -451,6 +459,10 @@ export function PlayerProvider({ children }) {
     setCurrentTime(0);
     setDuration(Number.isFinite(inEl.duration) ? inEl.duration : 0);
     setCurrentTrack(nextSong);
+    setVideoNotice('');
+    if (nextSong.mediaType === 'video') {
+      setVideoViewMode((prev) => (prev === 'cinema' ? 'cinema' : 'floating'));
+    }
 
     getOfflineSongIds().then((ids) => {
       setIsOfflineReady(Boolean(resolved.offlineReady || ids.has(nextSong._id)));
@@ -554,6 +566,7 @@ export function PlayerProvider({ children }) {
         const el = getDeckEl(deck);
         if (cancelled || !el) return;
         el.src = resolved.url;
+        el.playbackRate = playbackRateRef.current;
         setDeckLevel(deck, 1);
         setDeckLevel(standby, 0);
         el.load();
@@ -620,6 +633,18 @@ export function PlayerProvider({ children }) {
     try {
       localStorage.setItem(PLAYER_VIEW_MODE_KEY, nextMode);
     } catch {}
+  }, []);
+
+  const setPlaybackRate = useCallback((rate) => {
+    const clamped = Math.max(0.5, Math.min(2.5, Number(rate) || 1));
+    playbackRateRef.current = clamped;
+    setPlaybackRateState(clamped);
+    if (deckARef.current) deckARef.current.playbackRate = clamped;
+    if (deckBRef.current) deckBRef.current.playbackRate = clamped;
+  }, []);
+
+  const clearVideoNotice = useCallback(() => {
+    setVideoNotice('');
   }, []);
 
   // Sleep timer actions and countdown loop
@@ -741,6 +766,10 @@ export function PlayerProvider({ children }) {
     }
 
     loadedTrackIdRef.current = null;
+    setVideoNotice('');
+    if (song.mediaType === 'video') {
+      setVideoViewMode((prev) => (prev === 'cinema' ? 'cinema' : 'floating'));
+    }
     setCurrentTrack(song);
   }, [currentTrack, crossfadeSeconds, ensureAudioAnalyser, executeDeckTransition, getDeckEl]);
 
@@ -896,12 +925,14 @@ export function PlayerProvider({ children }) {
     clearDeckMedia('A');
     clearDeckMedia('B');
     activeDeckRef.current = 'A';
+    setActiveDeckState('A');
     loadedTrackIdRef.current = null;
     setAudioSrc('');
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
     setCurrentTrack(null);
+    setVideoNotice('');
     setSleepTimerMode('off');
     setSleepTimerEndTime(null);
     setSleepTimerMinutes(0);
@@ -992,12 +1023,12 @@ export function PlayerProvider({ children }) {
       try {
         navigator.mediaSession.setPositionState({
           duration,
-          playbackRate: 1,
+          playbackRate: playbackRate || 1,
           position: Math.min(currentTime, duration)
         });
       } catch {}
     }
-  }, [currentTime, duration]);
+  }, [currentTime, duration, playbackRate]);
 
   const makeDeckHandlers = (deckId) => ({
     onPlay: () => {
@@ -1053,6 +1084,9 @@ export function PlayerProvider({ children }) {
       const el = e.currentTarget;
       if (!currentTrack || !el) return;
       if (el.src.startsWith('blob:')) return;
+      if (currentTrack.mediaType === 'video') {
+        setVideoNotice('Playing audio fallback for this video.');
+      }
       const wavBlob = synthesizeFallbackWavBlob(currentTrack);
       const url = URL.createObjectURL(wavBlob);
       if (deckObjectUrlsRef.current[deckId]) URL.revokeObjectURL(deckObjectUrlsRef.current[deckId]);
@@ -1063,6 +1097,49 @@ export function PlayerProvider({ children }) {
       recordOfflineStreamOrDownload(currentTrack._id, 'stream');
     }
   });
+
+  const isVideoTrack = currentTrack?.mediaType === 'video';
+  const showVideoStage = Boolean(isVideoTrack && videoViewMode !== 'minimized');
+  const isCinemaVideo = Boolean(showVideoStage && videoViewMode === 'cinema');
+
+  const stageWrapperStyle = !showVideoStage
+    ? {
+        position: 'fixed',
+        width: '1px',
+        height: '1px',
+        overflow: 'hidden',
+        opacity: 0,
+        pointerEvents: 'none',
+        left: '-9999px',
+        top: '-9999px'
+      }
+    : isCinemaVideo
+      ? {
+          position: 'fixed',
+          inset: 0,
+          zIndex: 1040,
+          background: 'rgba(6, 6, 8, 0.94)',
+          backdropFilter: 'blur(16px)',
+          WebkitBackdropFilter: 'blur(16px)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '20px 20px 104px'
+        }
+      : {
+          position: 'fixed',
+          right: '18px',
+          bottom: playerViewMode === 'mini' ? '194px' : playerViewMode === 'pill' ? '76px' : '94px',
+          width: '356px',
+          maxWidth: 'calc(100vw - 36px)',
+          zIndex: 995,
+          background: '#0e0e11',
+          border: '1px solid #2b322d',
+          borderRadius: '14px',
+          overflow: 'hidden',
+          boxShadow: '0 18px 46px rgba(0,0,0,0.78)'
+        };
 
   return (
     <PlayerContext.Provider
@@ -1108,6 +1185,13 @@ export function PlayerProvider({ children }) {
         closePlayer,
         playerViewMode,
         setPlayerViewMode,
+        playbackRate,
+        playbackRates: PLAYBACK_RATES,
+        setPlaybackRate,
+        videoViewMode,
+        setVideoViewMode,
+        videoNotice,
+        clearVideoNotice,
         sleepTimerMode,
         sleepTimerMinutes,
         sleepTimerRemainingSec,
@@ -1125,23 +1209,122 @@ export function PlayerProvider({ children }) {
       }}
     >
       {children}
-      {/* Dual persistent root audio decks for crossfading and gapless playback */}
-      <audio
-        ref={deckARef}
-        crossOrigin="anonymous"
-        preload="auto"
-        playsInline
-        {...makeDeckHandlers('A')}
-        style={{ display: 'none' }}
-      />
-      <audio
-        ref={deckBRef}
-        crossOrigin="anonymous"
-        preload="auto"
-        playsInline
-        {...makeDeckHandlers('B')}
-        style={{ display: 'none' }}
-      />
+
+      {/* Dual persistent root media decks (play both audio & video through unified Web Audio EQ + Visualizer) */}
+      <div style={stageWrapperStyle} aria-label={showVideoStage ? 'Video stage' : undefined}>
+        {showVideoStage && (
+          <div style={{
+            width: isCinemaVideo ? 'min(960px, 100%)' : '100%',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '8px',
+            padding: isCinemaVideo ? '0 4px 10px' : '8px 10px',
+            background: isCinemaVideo ? 'transparent' : '#141418',
+            borderBottom: isCinemaVideo ? 'none' : '1px solid #242429'
+          }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: isCinemaVideo ? '16px' : '12px', fontWeight: '700', color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                🎬 {currentTrack?.title}
+              </div>
+              {isCinemaVideo && (
+                <div style={{ fontSize: '12px', color: '#999' }}>{currentTrack?.artistName || 'Creator'}</div>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => setVideoViewMode(isCinemaVideo ? 'floating' : 'cinema')}
+                title={isCinemaVideo ? 'Switch to floating mini video' : 'Expand to theater view'}
+                style={{
+                  padding: '4px 8px',
+                  background: '#222',
+                  color: '#fff',
+                  border: '1px solid #35353a',
+                  borderRadius: '6px',
+                  fontSize: '11px',
+                  fontWeight: '600',
+                  cursor: 'pointer'
+                }}
+              >
+                {isCinemaVideo ? '🗗 PiP' : '⤢ Theater'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVideoViewMode('minimized')}
+                title="Minimize video (keep playing audio)"
+                style={{
+                  padding: '4px 8px',
+                  background: '#222',
+                  color: '#ccc',
+                  border: '1px solid #35353a',
+                  borderRadius: '6px',
+                  fontSize: '11px',
+                  cursor: 'pointer'
+                }}
+              >
+                ▾ Hide
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div
+          onClick={showVideoStage ? togglePlay : undefined}
+          style={showVideoStage ? {
+            position: 'relative',
+            width: isCinemaVideo ? 'min(960px, 100%)' : '100%',
+            aspectRatio: '16 / 9',
+            maxHeight: isCinemaVideo ? '72vh' : '210px',
+            background: '#000',
+            borderRadius: isCinemaVideo ? '14px' : 0,
+            overflow: 'hidden',
+            cursor: 'pointer',
+            border: isCinemaVideo ? '1px solid #2b322d' : 'none'
+          } : { width: '1px', height: '1px' }}
+        >
+          <video
+            ref={deckARef}
+            crossOrigin="anonymous"
+            preload="auto"
+            playsInline
+            {...makeDeckHandlers('A')}
+            style={
+              showVideoStage && activeDeckState === 'A'
+                ? { width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#000' }
+                : { display: 'none' }
+            }
+          />
+          <video
+            ref={deckBRef}
+            crossOrigin="anonymous"
+            preload="auto"
+            playsInline
+            {...makeDeckHandlers('B')}
+            style={
+              showVideoStage && activeDeckState === 'B'
+                ? { width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#000' }
+                : { display: 'none' }
+            }
+          />
+          {showVideoStage && videoNotice && (
+            <div style={{
+              position: 'absolute',
+              bottom: '8px',
+              left: '8px',
+              right: '8px',
+              background: 'rgba(15,15,18,0.86)',
+              color: '#f7c568',
+              fontSize: '11px',
+              padding: '5px 8px',
+              borderRadius: '6px',
+              textAlign: 'center'
+            }}>
+              {videoNotice}
+            </div>
+          )}
+        </div>
+      </div>
     </PlayerContext.Provider>
   );
 }

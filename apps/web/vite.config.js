@@ -55,8 +55,8 @@ export default defineConfig({
         skipWaiting: true,
         clientsClaim: true,
         cleanupOutdatedCaches: true,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,woff,woff2}'],
-        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,woff,woff2,json,mp3,wav,ogg,m4a}'],
+        maximumFileSizeToCacheInBytes: 25 * 1024 * 1024,
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [
           /^\/api\//,
@@ -64,18 +64,23 @@ export default defineConfig({
           /^\/admin\/(dashboard|songs|users|stats|activity-logs|settings|public-settings|approve-song|approve-songs|approve-all-pending|reject-song|reject-songs|delete-songs|promote-me)/,
           /^\/uploads\//,
           /^\/stream\//,
+          /^\/ws\//,
           /^\/assets\/aistudio\//,
           /^\/public\//
         ],
         runtimeCaching: [
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/music/songs') && !url.pathname.includes('/stream/') && !url.pathname.includes('/download/'),
+            urlPattern: ({ url }) =>
+              ((url.pathname.startsWith('/api/music/songs') &&
+                !url.pathname.includes('/stream/') &&
+                !url.pathname.includes('/download/')) ||
+                url.pathname.startsWith('/api/podcasts')),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'smartplay-api-songs',
-              networkTimeoutSeconds: 3,
+              networkTimeoutSeconds: 2,
               expiration: {
-                maxEntries: 50,
+                maxEntries: 80,
                 maxAgeSeconds: 60 * 60 * 24 * 30
               },
               cacheableResponse: {
@@ -87,13 +92,15 @@ export default defineConfig({
             urlPattern: ({ url }) =>
               url.pathname === '/api/subscriptions/config' ||
               url.pathname === '/auth/plans' ||
-              url.pathname === '/admin/public-settings',
+              url.pathname === '/auth/profile' ||
+              url.pathname === '/admin/public-settings' ||
+              url.pathname === '/admin/dashboard',
             handler: 'NetworkFirst',
             options: {
               cacheName: 'smartplay-api-config',
-              networkTimeoutSeconds: 3,
+              networkTimeoutSeconds: 2,
               expiration: {
-                maxEntries: 20,
+                maxEntries: 30,
                 maxAgeSeconds: 60 * 60 * 24 * 30
               },
               cacheableResponse: {
@@ -111,7 +118,7 @@ export default defineConfig({
               cacheName: 'smartplay-audio-cache',
               rangeRequests: true,
               expiration: {
-                maxEntries: 50,
+                maxEntries: 80,
                 maxAgeSeconds: 60 * 60 * 24 * 365
               },
               cacheableResponse: {
@@ -120,13 +127,16 @@ export default defineConfig({
             }
           },
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/uploads/'),
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/uploads/') ||
+              url.pathname.startsWith('/backgrounds/') ||
+              url.pathname.startsWith('/assets/'),
             handler: 'CacheFirst',
             options: {
               cacheName: 'smartplay-uploads-cache',
               rangeRequests: true,
               expiration: {
-                maxEntries: 60,
+                maxEntries: 120,
                 maxAgeSeconds: 60 * 60 * 24 * 90
               },
               cacheableResponse: {

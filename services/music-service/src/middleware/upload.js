@@ -37,10 +37,13 @@ const fileFilter = (req, file, cb) => {
       cb(new AppError(`Image format .${ext} not allowed`, 415, 'INVALID_IMAGE'), false);
     }
   } else {
-    if (UPLOAD_LIMITS.ALLOWED_FORMATS.includes(ext) || (file.mimetype && file.mimetype.startsWith('audio/'))) {
+    const isMediaMime = Boolean(
+      file.mimetype && (file.mimetype.startsWith('audio/') || file.mimetype.startsWith('video/'))
+    );
+    if (UPLOAD_LIMITS.ALLOWED_FORMATS.includes(ext) || isMediaMime) {
       cb(null, true);
     } else {
-      cb(new AppError(`Audio format .${ext} not allowed`, 415, 'INVALID_FORMAT'), false);
+      cb(new AppError(`Media format .${ext} not allowed`, 415, 'INVALID_FORMAT'), false);
     }
   }
 };

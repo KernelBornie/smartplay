@@ -8,7 +8,95 @@ const STORE_SYNC_QUEUE = 'syncQueue';
 const CATALOG_KEY = 'smartplay_catalog_cache_v1';
 const LOCAL_SONGS_KEY = 'smartplay_local_songs_v1';
 
-const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.webm', '.wma'];
+const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.wma'];
+const VIDEO_EXTENSIONS = ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.ogv', '.3gp'];
+
+export const FALLBACK_PODCASTS = [
+  {
+    _id: '650000000000000000000401',
+    title: 'Inside Zambia’s New Wave Sound',
+    artistName: 'Slick Bowy',
+    genre: 'chill',
+    album: 'Copperbelt Creator Sessions',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Copperbelt Creator Sessions',
+    episodeNumber: 1,
+    category: 'Music & Culture',
+    description: 'Studio production breakdowns, Lusaka beatmaking stories, and independent artist distribution across Southern Africa.',
+    duration: 1840,
+    coverImage: '/backgrounds/bg4.jpg',
+    status: 'approved',
+    plays: 312,
+    downloads: 18,
+    revenue: 10.25,
+    price: 0,
+    baseFreq: 196.0
+  },
+  {
+    _id: '650000000000000000000402',
+    title: 'Offline-First Audio Engineering for Mobile',
+    artistName: 'Kabombo Kangombe',
+    genre: 'coding',
+    album: 'Lusaka DevCast',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Lusaka DevCast',
+    episodeNumber: 12,
+    category: 'Tech & Coding',
+    description: 'Deep dive into IndexedDB caching, Web Audio API equalizers, Service Workers, and low-bandwidth media streaming.',
+    duration: 2150,
+    coverImage: '/backgrounds/bg5.jpg',
+    status: 'approved',
+    plays: 265,
+    downloads: 14,
+    revenue: 8.06,
+    price: 0,
+    baseFreq: 246.94
+  },
+  {
+    _id: '650000000000000000000403',
+    title: 'Tour Life & Live Stage Energy',
+    artistName: 'Wizzy Sandando',
+    genre: 'party',
+    album: 'Midnight Radio Talk',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Midnight Radio Talk',
+    episodeNumber: 7,
+    category: 'Talk & Stories',
+    description: 'Unfiltered late-night conversations with DJs, sound engineers, and touring performers from Lusaka to Ndola.',
+    duration: 1620,
+    coverImage: '/backgrounds/bg6.jpg',
+    status: 'approved',
+    plays: 198,
+    downloads: 9,
+    revenue: 5.29,
+    price: 0,
+    baseFreq: 220.0
+  },
+  {
+    _id: '650000000000000000000404',
+    title: 'Morning Mindset & Creative Focus',
+    artistName: 'Kabombo Kangombe',
+    genre: 'worship',
+    album: 'Sunrise Reflections',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Sunrise Reflections',
+    episodeNumber: 4,
+    category: 'Faith & Wellness',
+    description: 'Guided gratitude, acoustic ambience, and intentional creative habits to start every day grounded.',
+    duration: 1380,
+    coverImage: '/backgrounds/bg7.jpg',
+    status: 'approved',
+    plays: 149,
+    downloads: 8,
+    revenue: 4.59,
+    price: 0,
+    baseFreq: 293.66
+  }
+];
 
 // Built-in fallback catalog so app always has songs even if opened cold offline
 export const FALLBACK_SONGS = [
@@ -280,18 +368,30 @@ function saveLocalSongsList(list) {
   } catch (e) {}
 }
 
+export function isVideoFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith('video/')) return true;
+  const lower = (file.name || '').toLowerCase();
+  return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
 export function isAudioFile(file) {
   if (!file) return false;
   if (file.type && file.type.startsWith('audio/')) return true;
   const lower = (file.name || '').toLowerCase();
-  return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+  return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext)) || lower.endsWith('.webm');
+}
+
+export function isSupportedMediaFile(file) {
+  return isVideoFile(file) || isAudioFile(file);
 }
 
 function parseTrackMetadataFromFile(file) {
-  const rawName = (file.name || 'Local Track').replace(/\.[^/.]+$/, '').replace(/_/g, ' ').trim();
+  const isVideo = isVideoFile(file);
+  const rawName = (file.name || (isVideo ? 'Local Video' : 'Local Track')).replace(/\.[^/.]+$/, '').replace(/_/g, ' ').trim();
   const parts = rawName.split(/\s+-\s+/);
   let artistName = 'On This Device';
-  let title = rawName || 'Local Track';
+  let title = rawName || (isVideo ? 'Local Video' : 'Local Track');
 
   if (parts.length >= 2) {
     artistName = parts[0].trim() || 'On This Device';
@@ -306,8 +406,9 @@ function parseTrackMetadataFromFile(file) {
     _id: id,
     title,
     artistName,
-    genre: 'device',
-    album: 'Device Music',
+    genre: isVideo ? 'video' : 'device',
+    album: isVideo ? 'Device Videos' : 'Device Music',
+    mediaType: isVideo ? 'video' : 'audio',
     coverImage: '',
     plays: 0,
     downloads: 0,
@@ -316,13 +417,13 @@ function parseTrackMetadataFromFile(file) {
     isLocal: true,
     fileName: file.name,
     fileSize: file.size,
-    mimeType: file.type || 'audio/mpeg',
+    mimeType: file.type || (isVideo ? 'video/mp4' : 'audio/mpeg'),
     addedAt: Date.now()
   };
 }
 
 export async function importLocalAudioFiles(fileList) {
-  const files = Array.from(fileList || []).filter(isAudioFile);
+  const files = Array.from(fileList || []).filter(isSupportedMediaFile);
   if (files.length === 0) return [];
 
   const existing = getLocalSongs();
@@ -346,7 +447,7 @@ export async function collectFilesFromDirectoryHandle(dirHandle) {
   for await (const entry of dirHandle.values()) {
     if (entry.kind === 'file') {
       const file = await entry.getFile();
-      if (isAudioFile(file)) collected.push(file);
+      if (isSupportedMediaFile(file)) collected.push(file);
     } else if (entry.kind === 'directory') {
       const nested = await collectFilesFromDirectoryHandle(entry);
       collected.push(...nested);
@@ -414,8 +515,13 @@ export async function getAllOfflineAudioRecords() {
             _id: item.id,
             title: item.title || 'Untitled Track',
             artistName: item.artistName || 'Unknown Artist',
-            album: item.album || (item.isLocal ? 'Device Music' : 'Offline Cache'),
+            album: item.album || (item.isLocal ? 'Device Media' : 'Offline Cache'),
             genre: item.genre || (item.isLocal ? 'device' : 'offline'),
+            mediaType: item.mediaType || ((item.mimeType || '').startsWith('video/') ? 'video' : 'audio'),
+            showName: item.showName || '',
+            episodeNumber: item.episodeNumber || 1,
+            category: item.category || '',
+            description: item.description || '',
             coverImage: item.coverImage || '',
             duration: item.duration || 0,
             fileName: item.fileName || '',
@@ -466,17 +572,24 @@ export async function saveAudioBlobOffline(song, blob) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_AUDIO, 'readwrite');
     const store = tx.objectStore(STORE_AUDIO);
+    const inferredMime = blob.type || song.mimeType || (song.mediaType === 'video' ? 'video/mp4' : 'audio/mpeg');
+    const inferredType = song.mediaType || (inferredMime.startsWith('video/') ? 'video' : 'audio');
     store.put({
       id: song._id,
       title: song.title || 'Untitled Track',
       artistName: song.artistName || 'Unknown Artist',
       album: song.album || '',
       genre: song.genre || '',
+      mediaType: inferredType,
+      showName: song.showName || '',
+      episodeNumber: song.episodeNumber || 1,
+      category: song.category || '',
+      description: song.description || '',
       coverImage: song.coverImage || '',
       duration: Number(song.duration || 0),
       fileName: song.fileName || '',
       isLocal: Boolean(song.isLocal || String(song._id).startsWith('local_')),
-      mimeType: blob.type || song.mimeType || 'audio/mpeg',
+      mimeType: inferredMime,
       size: blob.size,
       blob,
       savedAt: Date.now()
@@ -563,10 +676,10 @@ export async function syncAllSongsOffline(songs, onProgress, options = {}) {
   return { cachedCount, failedCount, total: songs.length };
 }
 
-// Synthesize a small valid WAV blob in browser if user plays an un-cached track while completely offline
+// Synthesize a warm, musical 16-second harmonic loop WAV in browser if user plays an un-cached demo track offline
 export function synthesizeFallbackWavBlob(song) {
   const sampleRate = 22050;
-  const durationSec = 8;
+  const durationSec = 16;
   const numSamples = sampleRate * durationSec;
   const buffer = new ArrayBuffer(44 + numSamples * 2);
   const view = new DataView(buffer);
@@ -587,13 +700,71 @@ export function synthesizeFallbackWavBlob(song) {
   writeStr(36, 'data');
   view.setUint32(40, numSamples * 2, true);
 
-  const base = song?.baseFreq || 261.63;
+  const root = Number(song?.baseFreq) || 220;
+  // 4-bar progression (I - VI - IV - V) using smooth ratios
+  const chords = [
+    [1, 1.25, 1.5],
+    [0.8409, 1, 1.25],
+    [0.6674, 0.8409, 1],
+    [0.7492, 0.9439, 1.1225]
+  ];
+  const barSec = durationSec / chords.length;
+
   for (let i = 0; i < numSamples; i++) {
     const t = i / sampleRate;
-    const sample = 0.2 * Math.sin(2 * Math.PI * base * t) + 0.1 * Math.sin(2 * Math.PI * base * 1.5 * t);
+    const barIdx = Math.min(chords.length - 1, Math.floor(t / barSec));
+    const localT = t - barIdx * barSec;
+    const chord = chords[barIdx];
+    const barEnv = Math.sin(Math.min(1, localT / 0.25) * (Math.PI / 2)) * Math.sin(Math.min(1, (barSec - localT) / 0.25) * (Math.PI / 2));
+    const pulse = 0.72 + 0.28 * Math.sin(2 * Math.PI * 2 * t);
+    const pad =
+      0.16 * Math.sin(2 * Math.PI * root * chord[0] * t) +
+      0.11 * Math.sin(2 * Math.PI * root * chord[1] * t) +
+      0.09 * Math.sin(2 * Math.PI * root * chord[2] * t) +
+      0.12 * Math.sin(2 * Math.PI * (root * 0.5 * chord[0]) * t) * pulse;
+    const fadeEdge = Math.min(1, t / 0.08, (durationSec - t) / 0.08);
+    const sample = Math.max(-0.95, Math.min(0.95, pad * barEnv * fadeEdge));
     view.setInt16(44 + i * 2, Math.floor(sample * 32767), true);
   }
   return new Blob([buffer], { type: 'audio/wav' });
+}
+
+export async function getOfflineReadinessStatus(catalogSongs = []) {
+  const effectiveCatalog = Array.isArray(catalogSongs) && catalogSongs.length > 0 ? catalogSongs : getCachedCatalog();
+  const ids = await getOfflineSongIds();
+  const nonLocalCatalog = effectiveCatalog.filter((s) => s?._id && !s.isLocal);
+  const cachedCatalogCount = nonLocalCatalog.filter((s) => ids.has(s._id)).length;
+  const catalogTotal = nonLocalCatalog.length;
+  const audioPercent = catalogTotal > 0 ? Math.round((cachedCatalogCount / catalogTotal) * 100) : 100;
+
+  let serviceWorkerReady = false;
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      serviceWorkerReady = Boolean(navigator.serviceWorker.controller || (await navigator.serviceWorker.getRegistration()));
+    }
+  } catch {}
+
+  let cacheStorageAssets = 0;
+  try {
+    if (typeof caches !== 'undefined') {
+      const keys = await caches.keys();
+      for (const key of keys) {
+        const cache = await caches.open(key);
+        const entries = await cache.keys();
+        cacheStorageAssets += entries.length;
+      }
+    }
+  } catch {}
+
+  return {
+    serviceWorkerReady,
+    cacheStorageAssets,
+    cachedCatalogCount,
+    catalogTotal,
+    audioPercent,
+    totalOfflineTracks: ids.size,
+    isFullyReady: cachedCatalogCount >= catalogTotal && (serviceWorkerReady || cacheStorageAssets > 0)
+  };
 }
 
 // Resolves a playable audio URL (uses IndexedDB blob if offline/saved/local, or fetches & caches in background)
@@ -625,17 +796,23 @@ export async function resolvePlayableUrl(song) {
   return { url: streamUrl, isObjectUrl: false, offlineReady: false };
 }
 
-function getExtFromMimeOrName(mime, fileName) {
+function getExtFromMimeOrName(mime, fileName, mediaType = 'audio') {
   if (fileName && fileName.includes('.')) {
     return fileName.split('.').pop().toLowerCase();
   }
   const m = (mime || '').toLowerCase();
+  if (m.includes('quicktime')) return 'mov';
+  if (m.includes('x-matroska')) return 'mkv';
+  if (m.includes('x-msvideo')) return 'avi';
+  if (m.includes('3gpp')) return '3gp';
+  if (m.includes('x-m4v')) return 'm4v';
+  if (m.includes('video/mp4')) return 'mp4';
+  if (m.includes('webm')) return 'webm';
   if (m.includes('wav')) return 'wav';
   if (m.includes('ogg')) return 'ogg';
   if (m.includes('flac')) return 'flac';
-  if (m.includes('aac') || m.includes('mp4') || m.includes('m4a')) return 'm4a';
-  if (m.includes('webm')) return 'webm';
-  return 'mp3';
+  if (m.includes('aac') || m.includes('audio/mp4') || m.includes('m4a')) return 'm4a';
+  return mediaType === 'video' ? 'mp4' : 'mp3';
 }
 
 // Downloads a song to the user's device (works both online and 100% offline from IndexedDB)
@@ -644,7 +821,7 @@ export async function downloadSongFile(song) {
   const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
 
   const triggerBlobDownload = (blob, mime) => {
-    const ext = getExtFromMimeOrName(mime || blob.type, song.fileName);
+    const ext = getExtFromMimeOrName(mime || blob.type, song.fileName, song.mediaType);
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = objUrl;

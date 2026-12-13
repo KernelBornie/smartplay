@@ -2,9 +2,11 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { usePlayer } from '../context/PlayerContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { resolveAssetUrl } from '../config';
+import api from '../services/api';
 import {
   getAllOfflineAudioRecords,
   getOfflineStorageInfo,
+  getOfflineReadinessStatus,
   getCachedCatalog,
   fetchAndCacheSongOffline,
   removeAudioOffline,
@@ -12,6 +14,7 @@ import {
   syncAllSongsOffline,
   downloadSongFile
 } from '../services/offlineStore';
+import { warmOfflineCache } from '../services/offlineEngine';
 import AddToPlaylistModal from './AddToPlaylistModal';
 
 function formatBytes(bytes) {
@@ -58,18 +61,22 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
   const [confirmClear, setConfirmClear] = useState(false);
   const [notice, setNotice] = useState('');
   const [playlistTarget, setPlaylistTarget] = useState(null);
+  const [readiness, setReadiness] = useState(null);
+  const [preparingAll, setPreparingAll] = useState(false);
   const abortControllerRef = useRef(null);
 
   const loadOfflineState = useCallback(async () => {
-    const [records, info] = await Promise.all([
+    const [records, info, readyStatus] = await Promise.all([
       getAllOfflineAudioRecords(),
-      getOfflineStorageInfo()
+      getOfflineStorageInfo(),
+      getOfflineReadinessStatus(catalogSongs)
     ]);
     setCachedRecords(records);
     setStorageInfo(info);
+    setReadiness(readyStatus);
     setLoading(false);
     if (onCacheChanged) onCacheChanged(records);
-  }, [onCacheChanged]);
+  }, [onCacheChanged, catalogSongs]);
 
   useEffect(() => {
     loadOfflineState();
@@ -77,7 +84,11 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
       loadOfflineState();
     };
     window.addEventListener('smartplay:offline-cache-updated', handleCacheUpdate);
-    return () => window.removeEventListener('smartplay:offline-cache-updated', handleCacheUpdate);
+    window.addEventListener('smartplay:offline-warmed', handleCacheUpdate);
+    return () => {
+      window.removeEventListener('smartplay:offline-cache-updated', handleCacheUpdate);
+      window.removeEventListener('smartplay:offline-warmed', handleCacheUpdate);
+    };
   }, [loadOfflineState]);
 
   const effectiveCatalog = catalogSongs.length > 0 ? catalogSongs : getCachedCatalog();
@@ -199,6 +210,26 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
     playTrack(cachedSongs[0], cachedSongs);
   };
 
+  const handlePrepareFullOffline = async () => {
+    if (!isOnline) {
+      setNotice('Already offline — all cached tracks, playlists, and app pages remain available locally.');
+      return;
+    }
+    setPreparingAll(true);
+    setNotice('');
+    try {
+      const res = await warmOfflineCache(api, { force: true, cacheAllAudio: true });
+      await loadOfflineState();
+      setNotice(
+        `100% Offline package synced (${res?.songsCached || 0} new audio tracks, ${res?.assetsCached || 0} artwork/shell assets).`
+      );
+    } catch {
+      setNotice('Offline preparation finished using cached data.');
+    } finally {
+      setPreparingAll(false);
+    }
+  };
+
   const quotaPct = storageInfo.quotaBytes > 0
     ? Math.min(100, Math.max(2, (storageInfo.totalBytes / storageInfo.quotaBytes) * 100))
     : 0;
@@ -227,13 +258,47 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
               }}>
                 {isOnline ? 'Online · IndexedDB Sync Ready' : 'Offline Mode · Playing from IndexedDB'}
               </span>
+              {readiness && (
+                <span style={{
+                  padding: '3px 10px',
+                  borderRadius: '12px',
+                  fontSize: '12px',
+                  fontWeight: '700',
+                  background: readiness.isFullyReady ? '#1db95422' : '#262626',
+                  color: readiness.isFullyReady ? '#1db954' : '#ccc',
+                  border: readiness.isFullyReady ? '1px solid #1db95455' : '1px solid #383838'
+                }}>
+                  {readiness.isFullyReady
+                    ? '✓ 100% Offline Ready'
+                    : `Offline Ready: ${readiness.audioPercent}%`}
+                </span>
+              )}
             </div>
             <p style={{ color: '#999', fontSize: '13px', margin: 0 }}>
-              Songs cached in IndexedDB stream locally with zero network dependency.
+              App shell, playlists, listening stats, artwork, and cached audio work with zero network dependency.
             </p>
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {isOnline && (
+              <button
+                type="button"
+                onClick={handlePrepareFullOffline}
+                disabled={preparingAll}
+                style={{
+                  padding: '9px 14px',
+                  background: preparingAll ? '#222' : '#1b2e22',
+                  color: '#1db954',
+                  border: '1px solid #1db95466',
+                  borderRadius: '8px',
+                  fontWeight: '700',
+                  fontSize: '13px',
+                  cursor: preparingAll ? 'not-allowed' : 'pointer'
+                }}
+              >
+                {preparingAll ? 'Syncing Offline...' : '⚡ Prepare 100% Offline'}
+              </button>
+            )}
             {cachedSongs.length > 0 && (
               <button
                 type="button"

@@ -54,6 +54,84 @@ function canAccessSong(song, reqUser) {
   return false;
 }
 
+const MIME_MAP = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.opus': 'audio/opus',
+  '.wma': 'audio/x-ms-wma',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/x-m4v',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.ogv': 'video/ogg',
+  '.3gp': 'video/3gpp'
+};
+
+const VIDEO_EXT_SET = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.ogv', '.3gp']);
+
+function getMediaMimeType(song, filePath = '') {
+  const ext = path.extname(filePath || song?.fileUrl || '').toLowerCase();
+  if (ext && MIME_MAP[ext]) {
+    if (ext === '.webm' && song?.mediaType && song.mediaType !== 'video') {
+      return 'audio/webm';
+    }
+    return MIME_MAP[ext];
+  }
+  if (song?.mimeType) return song.mimeType;
+  return song?.mediaType === 'video' ? 'video/mp4' : 'audio/mpeg';
+}
+
+function getSafeExtension(song, filePath = '') {
+  const ext = path.extname(filePath || song?.fileUrl || '').toLowerCase();
+  if (ext && ext.length <= 6) return ext;
+  const mime = (song?.mimeType || '').toLowerCase();
+  if (mime.includes('mp4')) return '.mp4';
+  if (mime.includes('quicktime')) return '.mov';
+  if (mime.includes('webm')) return '.webm';
+  if (mime.includes('wav')) return '.wav';
+  if (mime.includes('ogg')) return '.ogg';
+  if (mime.includes('flac')) return '.flac';
+  return song?.mediaType === 'video' ? '.mp4' : '.mp3';
+}
+
+function detectMediaType(requestedType, uploadedFile) {
+  const reqNorm = String(requestedType || '').trim().toLowerCase();
+  if (reqNorm === 'podcast') return 'podcast';
+  if (reqNorm === 'video') return 'video';
+  const ext = path.extname(uploadedFile?.originalname || uploadedFile?.filename || '').toLowerCase();
+  const mime = String(uploadedFile?.mimetype || '').toLowerCase();
+  if (mime.startsWith('video/') || (VIDEO_EXT_SET.has(ext) && ext !== '.webm')) {
+    return 'video';
+  }
+  if (ext === '.webm' && mime.startsWith('video/')) {
+    return 'video';
+  }
+  return 'audio';
+}
+
+function resolveSafeUploadPath(fileUrl) {
+  if (!fileUrl || typeof fileUrl !== 'string') return '';
+  const rootDir = path.resolve(__dirname, '../../../../');
+  const resolved = path.resolve(rootDir, fileUrl.replace(/^\/+/, ''));
+  const uploadsRoot = path.resolve(rootDir, 'uploads');
+  const assetsRoot = path.resolve(rootDir, 'public/assets');
+  const tmpUploadsRoot = '/tmp/smartplay-uploads';
+  if (
+    resolved.startsWith(uploadsRoot + path.sep) ||
+    resolved.startsWith(assetsRoot + path.sep) ||
+    resolved.startsWith(tmpUploadsRoot + path.sep)
+  ) {
+    return resolved;
+  }
+  return '';
+}
+
 function isSongOwner(song, reqUser) {
   if (!song || !reqUser) return false;
   if (reqUser.role === 'admin') return true;
@@ -163,15 +241,17 @@ router.use(authMiddleware);
 router.get('/trending', async (req, res, next) => {
   try {
     const limit = parseInt(req.query.limit, 10) || 10;
+    const includePodcasts = req.query.includePodcasts === '1';
     if (!isDBConnected()) {
       const songs = mockStore.songs
-        .filter(s => s.status === 'approved')
+        .filter(s => s.status === 'approved' && (includePodcasts || s.mediaType !== 'podcast'))
         .slice()
         .sort((a, b) => (b.plays - a.plays) || (new Date(b.createdAt) - new Date(a.createdAt)))
         .slice(0, limit);
       return res.json({ success: true, data: songs });
     }
-    const songs = await Song.find({ status: 'approved' })
+    const query = includePodcasts ? { status: 'approved' } : { status: 'approved', mediaType: { $ne: 'podcast' } };
+    const songs = await Song.find(query)
       .sort({ plays: -1, createdAt: -1 })
       .limit(limit);
     res.json({ success: true, data: songs });
@@ -183,23 +263,30 @@ router.get('/trending', async (req, res, next) => {
 // GET /songs/search
 router.get('/search', async (req, res, next) => {
   try {
-    const { q } = req.query;
+    const { q, mediaType } = req.query;
     if (!q) return res.json({ success: true, data: [] });
     const regex = new RegExp(q, 'i');
     if (!isDBConnected()) {
       const songs = mockStore.songs
-        .filter(s => s.status === 'approved' && (regex.test(s.title) || regex.test(s.artistName || '') || regex.test(s.genre || '')))
+        .filter(s => {
+          if (s.status !== 'approved') return false;
+          if (mediaType && mediaType !== 'all' && (s.mediaType || 'audio') !== mediaType) return false;
+          return regex.test(s.title) || regex.test(s.artistName || '') || regex.test(s.genre || '') || regex.test(s.showName || '');
+        })
         .slice(0, 20);
       return res.json({ success: true, data: songs });
     }
-    const songs = await Song.find({
+    const query = {
       status: 'approved',
       $or: [
         { title: regex },
         { artistName: regex },
-        { genre: regex }
+        { genre: regex },
+        { showName: regex }
       ]
-    }).limit(20);
+    };
+    if (mediaType && mediaType !== 'all') query.mediaType = mediaType;
+    const songs = await Song.find(query).limit(20);
     res.json({ success: true, data: songs });
   } catch (err) {
     next(err);
@@ -209,15 +296,17 @@ router.get('/search', async (req, res, next) => {
 // GET /songs/charts
 router.get('/charts', async (req, res, next) => {
   try {
+    const includePodcasts = req.query.includePodcasts === '1';
     if (!isDBConnected()) {
       const songs = mockStore.songs
-        .filter(s => s.status === 'approved')
+        .filter(s => s.status === 'approved' && (includePodcasts || s.mediaType !== 'podcast'))
         .slice()
         .sort((a, b) => b.plays - a.plays)
         .slice(0, 50);
       return res.json({ success: true, data: songs });
     }
-    const songs = await Song.find({ status: 'approved' })
+    const query = includePodcasts ? { status: 'approved' } : { status: 'approved', mediaType: { $ne: 'podcast' } };
+    const songs = await Song.find(query)
       .sort({ plays: -1 })
       .limit(50);
     res.json({ success: true, data: songs });
@@ -238,14 +327,12 @@ router.get('/stream/:id', async (req, res, next) => {
       if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     }
 
-    const filePath = song.fileUrl
-      ? path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''))
-      : '';
+    const filePath = resolveSafeUploadPath(song.fileUrl);
     const hasFile = Boolean(filePath && fs.existsSync(filePath));
     const isSeededCdnAsset = Boolean(song.fileUrl && song.fileUrl.startsWith('/public/assets/aistudio/'));
 
     if (!hasFile && !isSeededCdnAsset && isDBConnected()) {
-      throw AppError.notFound('Audio file not found');
+      throw AppError.notFound('Media file not found');
     }
 
     const settings = await getSettings();
@@ -301,21 +388,27 @@ router.get('/stream/:id', async (req, res, next) => {
       const stat = fs.statSync(filePath);
       const fileSize = stat.size;
       const range = req.headers.range;
-      res.setHeader('Content-Type', 'audio/mpeg');
+      const contentType = getMediaMimeType(song, filePath);
+      res.setHeader('Content-Type', contentType);
 
       if (range) {
         const parts = range.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
-        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        const start = Math.max(0, parseInt(parts[0], 10) || 0);
+        const end = parts[1] ? Math.min(fileSize - 1, parseInt(parts[1], 10)) : fileSize - 1;
+        if (start >= fileSize || end < start) {
+          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+          return res.end();
+        }
         const chunksize = (end - start) + 1;
         const file = fs.createReadStream(filePath, { start, end });
         res.writeHead(206, {
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-          'Content-Length': chunksize
+          'Content-Length': chunksize,
+          'Content-Type': contentType
         });
         file.pipe(res);
       } else {
-        res.writeHead(200, { 'Content-Length': fileSize });
+        res.writeHead(200, { 'Content-Length': fileSize, 'Content-Type': contentType });
         fs.createReadStream(filePath).pipe(res);
       }
     } else {
@@ -326,7 +419,7 @@ router.get('/stream/:id', async (req, res, next) => {
 
       if (range) {
         const parts = range.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
+        const start = Math.max(0, parseInt(parts[0], 10) || 0);
         const end = parts[1] ? Math.min(parseInt(parts[1], 10), fileSize - 1) : fileSize - 1;
         const chunk = audioBuf.subarray(start, end + 1);
         res.writeHead(206, {
@@ -356,14 +449,12 @@ router.get('/download/:id', async (req, res, next) => {
       if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     }
 
-    const filePath = song.fileUrl
-      ? path.resolve(__dirname, '../../../../', song.fileUrl.replace(/^\//, ''))
-      : '';
+    const filePath = resolveSafeUploadPath(song.fileUrl);
     const hasFile = Boolean(filePath && fs.existsSync(filePath));
     const isSeededCdnAsset = Boolean(song.fileUrl && song.fileUrl.startsWith('/public/assets/aistudio/'));
 
     if (!hasFile && !isSeededCdnAsset && isDBConnected()) {
-      throw AppError.notFound('Audio file not found');
+      throw AppError.notFound('Media file not found');
     }
 
     const settings = await getSettings();
@@ -413,7 +504,8 @@ router.get('/download/:id', async (req, res, next) => {
 
     if (hasFile) {
       const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
-      res.download(filePath, `${safeName}.mp3`);
+      const ext = getSafeExtension(song, filePath);
+      res.download(filePath, `${safeName}${ext}`);
     } else {
       const audioBuf = mockStore.getDemoAudioBuffer(song);
       const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
@@ -427,19 +519,24 @@ router.get('/download/:id', async (req, res, next) => {
   }
 });
 
-// GET /songs — list approved songs
+// GET /songs — list approved media (supports ?mediaType=audio|video|podcast|all)
 router.get('/', async (req, res, next) => {
   try {
-    const { page = 1, limit = 20, genre, search } = req.query;
+    const { page = 1, limit = 50, genre, search, mediaType } = req.query;
     const p = parseInt(page, 10) || 1;
-    const l = parseInt(limit, 10) || 20;
+    const l = parseInt(limit, 10) || 50;
 
     if (!isDBConnected()) {
       let filtered = mockStore.songs.filter(s => s.status === 'approved');
+      if (mediaType && mediaType !== 'all') {
+        filtered = filtered.filter(s => (s.mediaType || 'audio') === mediaType);
+      } else if (!mediaType) {
+        filtered = filtered.filter(s => (s.mediaType || 'audio') !== 'podcast');
+      }
       if (genre) filtered = filtered.filter(s => (s.genre || '').toLowerCase() === genre.toLowerCase());
       if (search) {
         const regex = new RegExp(search, 'i');
-        filtered = filtered.filter(s => regex.test(s.title));
+        filtered = filtered.filter(s => regex.test(s.title) || regex.test(s.artistName || '') || regex.test(s.showName || ''));
       }
       filtered = filtered.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       const paged = filtered.slice((p - 1) * l, p * l);
@@ -452,6 +549,11 @@ router.get('/', async (req, res, next) => {
     }
 
     const query = { status: 'approved' };
+    if (mediaType && mediaType !== 'all') {
+      query.mediaType = mediaType;
+    } else if (!mediaType) {
+      query.mediaType = { $ne: 'podcast' };
+    }
     if (genre) query.genre = genre;
     if (search) query.title = { $regex: search, $options: 'i' };
 
@@ -822,7 +924,7 @@ router.get('/:id', async (req, res, next) => {
 router.put('/:id', async (req, res, next) => {
   try {
     if (!req.user) throw AppError.unauthorized('Login required');
-    const { title, genre, album, resubmit } = req.body || {};
+    const { title, genre, album, mediaType, description, showName, episodeNumber, category, resubmit } = req.body || {};
 
     if (!isDBConnected()) {
       const song = mockStore.findSongById(req.params.id);
@@ -832,6 +934,11 @@ router.put('/:id', async (req, res, next) => {
       if (typeof title === 'string' && title.trim()) song.title = title.trim();
       if (typeof genre === 'string' && genre.trim()) song.genre = genre.trim();
       if (typeof album === 'string') song.album = album.trim();
+      if (typeof mediaType === 'string' && ['audio', 'video', 'podcast'].includes(mediaType)) song.mediaType = mediaType;
+      if (typeof description === 'string') song.description = description.trim();
+      if (typeof showName === 'string') song.showName = showName.trim();
+      if (typeof category === 'string') song.category = category.trim();
+      if (episodeNumber !== undefined && !Number.isNaN(Number(episodeNumber))) song.episodeNumber = Math.max(1, Number(episodeNumber));
       if (resubmit) {
         const settings = await getSettings();
         song.status = settings.autoApproveSongs ? 'approved' : 'pending';
@@ -856,6 +963,11 @@ router.put('/:id', async (req, res, next) => {
     if (typeof title === 'string' && title.trim()) song.title = title.trim();
     if (typeof genre === 'string' && genre.trim()) song.genre = genre.trim();
     if (typeof album === 'string') song.album = album.trim();
+    if (typeof mediaType === 'string' && ['audio', 'video', 'podcast'].includes(mediaType)) song.mediaType = mediaType;
+    if (typeof description === 'string') song.description = description.trim();
+    if (typeof showName === 'string') song.showName = showName.trim();
+    if (typeof category === 'string') song.category = category.trim();
+    if (episodeNumber !== undefined && !Number.isNaN(Number(episodeNumber))) song.episodeNumber = Math.max(1, Number(episodeNumber));
     if (resubmit) {
       const settings = await getSettings();
       song.status = settings.autoApproveSongs ? 'approved' : 'pending';
@@ -912,21 +1024,23 @@ router.post('/upload', (req, res, next) => {
       throw AppError.forbidden('Uploads are currently disabled by an administrator.');
     }
 
-    const { title, genre, album } = req.body;
+    const { title, genre, album, description, showName, episodeNumber, category } = req.body;
     if (!title) throw AppError.badRequest('Title is required');
     if (!req.files || !req.files['file'] || !req.files['file'][0]) {
-      throw AppError.badRequest('Audio file is required');
+      throw AppError.badRequest('Media file (audio or video) is required');
     }
 
     const audioFile = req.files['file'][0];
     const maxMB = Number(settings.maxUploadSizeMB ?? 50);
     if (audioFile.size > maxMB * 1024 * 1024) {
       try { fs.unlinkSync(audioFile.path); } catch {}
-      throw AppError.badRequest(`Audio file exceeds the configured ${maxMB}MB upload limit.`);
+      throw AppError.badRequest(`Media file exceeds the configured ${maxMB}MB upload limit.`);
     }
     const coverFile = req.files['cover'] ? req.files['cover'][0] : null;
     const coverImage = coverFile ? `/uploads/covers/${coverFile.filename}` : (req.body.coverUrl || '');
     const initialStatus = settings.autoApproveSongs ? 'approved' : 'pending';
+    const mediaType = detectMediaType(req.body.mediaType, audioFile);
+    const mimeType = getMediaMimeType({ mediaType, mimeType: audioFile.mimetype }, audioFile.filename);
     const durationVal = Number(req.body.duration) || 0;
     const extracted = mockStore.extractAudioMeta(audioFile.path, durationVal);
     const fileSizeVal = audioFile.size || extracted.fileSize || 0;
@@ -954,14 +1068,14 @@ router.post('/upload', (req, res, next) => {
           (artistEmail && s.artistEmail && s.artistEmail.toLowerCase() === artistEmail.toLowerCase()) ||
           String(s.artist) === String(artistId) ||
           sArtist === normArtist;
-        return sTitle === normTitle && sameOwner && s.status === 'pending';
+        return sTitle === normTitle && sameOwner && s.status === 'pending' && (s.mediaType || 'audio') === mediaType;
       });
       if (duplicate) {
         try { fs.unlinkSync(audioFile.path); } catch {}
         if (coverFile) { try { fs.unlinkSync(coverFile.path); } catch {} }
         return res.status(200).json({
           success: true,
-          message: 'Song already submitted and pending admin approval',
+          message: 'Submission already pending admin approval',
           data: duplicate,
           requestId: req.requestId
         });
@@ -974,7 +1088,13 @@ router.post('/upload', (req, res, next) => {
         artistEmail,
         artistName,
         genre: genre || 'other',
-        album: album || '',
+        album: album || (mediaType === 'podcast' ? (showName || 'Podcast') : ''),
+        mediaType,
+        mimeType,
+        description: String(description || '').trim(),
+        showName: String(showName || '').trim(),
+        episodeNumber: Number(episodeNumber) || 1,
+        category: String(category || '').trim(),
         fileUrl: `/uploads/${audioFile.filename}`,
         coverImage,
         status: initialStatus,
@@ -996,13 +1116,13 @@ router.post('/upload', (req, res, next) => {
         targetId: song._id,
         targetTitle: song.title,
         actor: req.user,
-        details: `${artistName} uploaded "${song.title}" (${initialStatus})`
+        details: `${artistName} uploaded ${mediaType} "${song.title}" (${initialStatus})`
       });
       mockStore.saveStore();
-      logger.info('Song uploaded (in-memory)', { requestId: req.requestId, songId: song._id, userId: req.user.id });
+      logger.info('Media uploaded (in-memory)', { requestId: req.requestId, songId: song._id, mediaType, userId: req.user.id });
       return res.status(201).json({
         success: true,
-        message: initialStatus === 'approved' ? 'Song uploaded and published!' : 'Song uploaded and pending approval',
+        message: initialStatus === 'approved' ? `${mediaType === 'video' ? 'Video' : mediaType === 'podcast' ? 'Podcast episode' : 'Song'} uploaded and published!` : 'Uploaded and pending approval',
         data: song,
         requestId: req.requestId
       });
@@ -1032,7 +1152,7 @@ router.post('/upload', (req, res, next) => {
       if (coverFile) { try { fs.unlinkSync(coverFile.path); } catch {} }
       return res.status(200).json({
         success: true,
-        message: 'Song already submitted and pending admin approval',
+        message: 'Submission already pending admin approval',
         data: existingPending,
         requestId: req.requestId
       });
@@ -1043,7 +1163,13 @@ router.post('/upload', (req, res, next) => {
       artist: artistId,
       artistName,
       genre: genre || 'other',
-      album: album || '',
+      album: album || (mediaType === 'podcast' ? (showName || 'Podcast') : ''),
+      mediaType,
+      mimeType,
+      description: String(description || '').trim(),
+      showName: String(showName || '').trim(),
+      episodeNumber: Number(episodeNumber) || 1,
+      category: String(category || '').trim(),
       fileUrl: `/uploads/${audioFile.filename}`,
       coverImage,
       status: initialStatus,
@@ -1062,14 +1188,14 @@ router.post('/upload', (req, res, next) => {
       actorId: String(req.user.id),
       actorEmail: req.user.email || '',
       actorName: artistName,
-      details: `${artistName} uploaded "${song.title}" (${initialStatus})`
+      details: `${artistName} uploaded ${mediaType} "${song.title}" (${initialStatus})`
     });
 
-    logger.info('Song uploaded', { requestId: req.requestId, songId: song._id, userId: req.user.id });
+    logger.info('Media uploaded', { requestId: req.requestId, songId: song._id, mediaType, userId: req.user.id });
 
     res.status(201).json({
       success: true,
-      message: initialStatus === 'approved' ? 'Song uploaded and published!' : 'Song uploaded and pending approval',
+      message: initialStatus === 'approved' ? `${mediaType === 'video' ? 'Video' : mediaType === 'podcast' ? 'Podcast episode' : 'Song'} uploaded and published!` : 'Uploaded and pending approval',
       data: song,
       requestId: req.requestId
     });

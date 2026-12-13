@@ -42,6 +42,9 @@ connectDB()
 const gatewayApp = require('./services/api-gateway/src/index');
 app.use(gatewayApp);
 
+const http = require('http');
+const { setupLiveWebSocket } = require('./services/api-gateway/src/ws/liveSocket');
+
 // Serve built React frontend (apps/web/dist)
 const webDistDir = path.resolve(__dirname, 'apps/web/dist');
 if (fs.existsSync(webDistDir)) {
@@ -53,6 +56,7 @@ if (fs.existsSync(webDistDir)) {
       (req.path.startsWith('/admin/') && req.path !== '/admin/') ||
       req.path.startsWith('/uploads/') ||
       req.path.startsWith('/stream/') ||
+      req.path.startsWith('/ws/') ||
       req.path === '/health'
     ) {
       return next();
@@ -70,6 +74,9 @@ if (fs.existsSync(webDistDir)) {
 }
 
 const PORT = 3000;
-app.listen(PORT, '0.0.0.0', () => {
+const server = http.createServer(app);
+setupLiveWebSocket(server);
+
+server.listen(PORT, '0.0.0.0', () => {
   console.log(`SmartPlay running on http://0.0.0.0:${PORT}`);
 });

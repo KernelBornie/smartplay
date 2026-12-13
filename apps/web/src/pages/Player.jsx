@@ -19,6 +19,11 @@ export default function Player() {
     isPlaying,
     currentTime,
     duration,
+    playbackRate,
+    playbackRates,
+    setPlaybackRate,
+    videoViewMode,
+    setVideoViewMode,
     playTrack,
     togglePlay,
     nextTrack,
@@ -61,6 +66,8 @@ export default function Player() {
   }, [id, sharedTitle, sharedArtist]);
 
   const activeSong = currentTrack?._id === song?._id ? currentTrack : song;
+  const isVideo = activeSong?.mediaType === 'video';
+  const isPodcast = activeSong?.mediaType === 'podcast';
 
   return (
     <div style={{ maxWidth: '600px', margin: '40px auto', textAlign: 'center' }}>
@@ -76,10 +83,39 @@ export default function Player() {
           borderRadius: '12px', margin: '0 auto 24px',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           fontSize: '48px'
-        }}>🎵</div>
+        }}>{isVideo ? '🎬' : isPodcast ? '🎙️' : '🎵'}</div>
       )}
       <h2 style={{ fontSize: '26px', marginBottom: '8px' }}>{activeSong?.title || 'Now Playing'}</h2>
-      <p style={{ color: '#888', marginBottom: '20px' }}>{activeSong?.artistName || `Track ID: ${id}`}</p>
+      <p style={{ color: '#888', marginBottom: '10px' }}>
+        {isVideo ? '🎬 Video · ' : isPodcast ? `🎙️ ${activeSong?.showName || 'Podcast'} · ` : ''}
+        {activeSong?.artistName || `Track ID: ${id}`}
+      </p>
+      {activeSong?.description && (
+        <p style={{ color: '#aaa', fontSize: '13px', maxWidth: '520px', margin: '0 auto 18px', lineHeight: 1.5 }}>
+          {activeSong.description}
+        </p>
+      )}
+
+      {isVideo && (
+        <div style={{ marginBottom: '16px', display: 'flex', justifyContent: 'center', gap: '8px' }}>
+          <button
+            type="button"
+            onClick={() => setVideoViewMode(videoViewMode === 'cinema' ? 'floating' : 'cinema')}
+            style={{
+              padding: '8px 16px',
+              background: '#1db95422',
+              color: '#1db954',
+              border: '1px solid #1db954',
+              borderRadius: '20px',
+              fontSize: '13px',
+              fontWeight: '700',
+              cursor: 'pointer'
+            }}
+          >
+            {videoViewMode === 'cinema' ? '🗗 Switch to Mini Video' : '🎬 Watch in Cinema Theater'}
+          </button>
+        </div>
+      )}
 
       <div style={{ marginBottom: '20px' }}>
         <AudioVisualizer variant="full" height={112} />
@@ -95,7 +131,7 @@ export default function Player() {
         style={{ width: '100%', accentColor: '#1db954', marginBottom: '16px', padding: 0, border: 'none' }}
       />
 
-      <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', alignItems: 'center', marginBottom: '24px' }}>
+      <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', alignItems: 'center', marginBottom: '16px' }}>
         <button onClick={prevTrack} style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '18px' }}>
           ⏮
         </button>
@@ -105,6 +141,28 @@ export default function Player() {
         <button onClick={() => nextTrack(false)} style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontSize: '18px' }}>
           ⏭
         </button>
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'center', gap: '6px', marginBottom: '22px', flexWrap: 'wrap' }}>
+        {(playbackRates || [0.75, 1, 1.25, 1.5, 2]).map((rate) => (
+          <button
+            key={rate}
+            type="button"
+            onClick={() => setPlaybackRate(rate)}
+            style={{
+              padding: '5px 10px',
+              background: playbackRate === rate ? '#1db954' : '#1b1b1b',
+              color: playbackRate === rate ? '#000' : '#ccc',
+              border: '1px solid #333',
+              borderRadius: '14px',
+              fontSize: '12px',
+              fontWeight: '700',
+              cursor: 'pointer'
+            }}
+          >
+            {rate}x
+          </button>
+        ))}
       </div>
 
       <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>

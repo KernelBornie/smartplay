@@ -32,6 +32,7 @@ export default function Admin() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [activeTab, setActiveTab] = useState('pending'); // 'songs' | 'pending' | 'approved' | 'rejected' | 'users' | 'subscriptions' | 'activity' | 'settings' | 'analytics'
+  const [mediaFilter, setMediaFilter] = useState('all'); // 'all' | 'audio' | 'video' | 'podcast'
   const [songSearch, setSongSearch] = useState('');
   const [selectedSongIds, setSelectedSongIds] = useState([]);
   const [hoveredSongId, setHoveredSongId] = useState(null);
@@ -247,6 +248,10 @@ export default function Admin() {
         artistName: editingSong.artistName,
         genre: editingSong.genre,
         album: editingSong.album,
+        mediaType: editingSong.mediaType || 'audio',
+        showName: editingSong.showName || '',
+        category: editingSong.category || '',
+        description: editingSong.description || '',
         status: editingSong.status
       });
       setNotice(`Updated "${editingSong.title}".`);
@@ -451,14 +456,18 @@ export default function Admin() {
           ? rejectedSongs
           : songs;
   const qSong = songSearch.trim().toLowerCase();
+  const typeFilteredSongs = mediaFilter === 'all'
+    ? baseSongs
+    : baseSongs.filter((s) => (s.mediaType || 'audio') === mediaFilter);
   const displayedSongs = qSong
-    ? baseSongs.filter((s) =>
+    ? typeFilteredSongs.filter((s) =>
         (s.title || '').toLowerCase().includes(qSong) ||
         (s.artistName || s.artist?.username || '').toLowerCase().includes(qSong) ||
         (s.genre || '').toLowerCase().includes(qSong) ||
-        (s.album || '').toLowerCase().includes(qSong)
+        (s.album || '').toLowerCase().includes(qSong) ||
+        (s.showName || '').toLowerCase().includes(qSong)
       )
-    : baseSongs;
+    : typeFilteredSongs;
 
   const visibleSongIds = displayedSongs.map((s) => s._id);
   const visibleIdSet = new Set(visibleSongIds);
@@ -703,7 +712,33 @@ export default function Admin() {
                 </button>
               )}
             </div>
-            {(activeTab === 'pending' || activeTab === 'songs') && pendingSongs.length > 0 && (
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {[
+                  { id: 'all', label: 'All Types' },
+                  { id: 'audio', label: '🎵 Audio' },
+                  { id: 'video', label: '🎬 Video' },
+                  { id: 'podcast', label: '🎙️ Podcast' }
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMediaFilter(m.id)}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '14px',
+                      border: mediaFilter === m.id ? '1px solid #1db954' : '1px solid #333',
+                      background: mediaFilter === m.id ? '#1db95422' : '#181818',
+                      color: mediaFilter === m.id ? '#1db954' : '#ccc',
+                      fontSize: '12px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              {(activeTab === 'pending' || activeTab === 'songs') && pendingSongs.length > 0 && (
               <button
                 onClick={handleApproveAllPending}
                 disabled={busyId === 'ALL'}
@@ -756,16 +791,25 @@ export default function Admin() {
                 />
                 <input
                   type="text"
-                  placeholder="Artist Name"
+                  placeholder="Artist / Host Name"
                   value={editingSong.artistName || ''}
                   onChange={(e) => setEditingSong({ ...editingSong, artistName: e.target.value })}
                 />
                 <input
                   type="text"
-                  placeholder="Album"
+                  placeholder="Album / Show"
                   value={editingSong.album || ''}
                   onChange={(e) => setEditingSong({ ...editingSong, album: e.target.value })}
                 />
+                <select
+                  value={editingSong.mediaType || 'audio'}
+                  onChange={(e) => setEditingSong({ ...editingSong, mediaType: e.target.value })}
+                  style={{ padding: '10px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}
+                >
+                  <option value="audio">audio</option>
+                  <option value="video">video</option>
+                  <option value="podcast">podcast</option>
+                </select>
                 <select
                   value={editingSong.genre || 'other'}
                   onChange={(e) => setEditingSong({ ...editingSong, genre: e.target.value })}
@@ -785,6 +829,28 @@ export default function Admin() {
                   <option value="rejected">rejected</option>
                 </select>
               </div>
+              {editingSong.mediaType === 'podcast' && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <input
+                    type="text"
+                    placeholder="Podcast Show Name"
+                    value={editingSong.showName || ''}
+                    onChange={(e) => setEditingSong({ ...editingSong, showName: e.target.value })}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Category"
+                    value={editingSong.category || ''}
+                    onChange={(e) => setEditingSong({ ...editingSong, category: e.target.value })}
+                  />
+                </div>
+              )}
+              <input
+                type="text"
+                placeholder="Description / Notes (optional)"
+                value={editingSong.description || ''}
+                onChange={(e) => setEditingSong({ ...editingSong, description: e.target.value })}
+              />
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                 <button
                   type="submit"
@@ -953,11 +1019,23 @@ export default function Admin() {
                     {song.coverImage ? (
                       <img src={resolveAssetUrl(song.coverImage)} alt="" style={{ width: '42px', height: '42px', borderRadius: '6px', objectFit: 'cover' }} />
                     ) : (
-                      <div style={{ width: '42px', height: '42px', borderRadius: '6px', background: '#222', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>🎵</div>
+                      <div style={{ width: '42px', height: '42px', borderRadius: '6px', background: '#222', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        {song.mediaType === 'video' ? '🎬' : song.mediaType === 'podcast' ? '🎙️' : '🎵'}
+                      </div>
                     )}
                     <div>
                       <div style={{ fontWeight: 'bold', fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span>{song.title}</span>
+                        {song.mediaType === 'video' && (
+                          <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '10px', background: '#3498db22', color: '#5dade2', border: '1px solid #3498db44' }}>
+                            🎬 Video
+                          </span>
+                        )}
+                        {song.mediaType === 'podcast' && (
+                          <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '10px', background: '#9b59b622', color: '#bb86fc', border: '1px solid #9b59b644' }}>
+                            🎙️ Podcast
+                          </span>
+                        )}
                         {isOfflineQueued && (
                           <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '10px', background: '#f39c1222', color: '#f39c12', border: '1px solid #f39c1244' }}>
                             Offline Queued

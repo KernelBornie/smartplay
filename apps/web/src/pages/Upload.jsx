@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { saveAudioBlobOffline } from '../services/offlineStore';
+import { saveAudioBlobOffline, isSupportedMediaFile, isVideoFile } from '../services/offlineStore';
 import {
   uploadSongOffline,
   fileToDataUrl,
@@ -17,13 +17,32 @@ import {
 } from '../services/offlineEngine';
 
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
+const PODCAST_CATEGORIES = [
+  'Music & Culture',
+  'Tech & Coding',
+  'Talk & Stories',
+  'Faith & Wellness',
+  'Business & Hustle',
+  'Comedy',
+  'News & Society'
+];
 
 export default function Upload() {
   const { user, isOfflineSession } = useAuth();
+  const [searchParams] = useSearchParams();
+  const initialTypeParam = searchParams.get('type');
+  const initialMediaType = ['audio', 'video', 'podcast'].includes(initialTypeParam) ? initialTypeParam : 'audio';
+
+  const [mediaType, setMediaType] = useState(initialMediaType);
   const [title, setTitle] = useState('');
   const [genre, setGenre] = useState('');
   const [album, setAlbum] = useState('');
+  const [showName, setShowName] = useState('');
+  const [episodeNumber, setEpisodeNumber] = useState('1');
+  const [category, setCategory] = useState('Music & Culture');
+  const [description, setDescription] = useState('');
   const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
   const [coverFile, setCoverFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -35,6 +54,19 @@ export default function Upload() {
   const [settings, setSettings] = useState(() => getAppSettingsOffline());
   const submittingRef = useRef(false);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const t = searchParams.get('type');
+    if (['audio', 'video', 'podcast'].includes(t)) {
+      setMediaType(t);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
   useEffect(() => {
     api.get('/admin/public-settings')
@@ -81,9 +113,29 @@ export default function Upload() {
     setQueuedUploads(getQueuedUploadItems());
   };
 
-  const maxMB = Number(settings?.maxUploadSizeMB ?? 50);
-  const maxAudioBytes = maxMB * 1024 * 1024;
+  const maxMB = Number(settings?.maxUploadSizeMB ?? 200);
+  const maxMediaBytes = maxMB * 1024 * 1024;
   const uploadsBlocked = settings?.allowUploads === false && user?.role !== 'admin';
+
+  const handleSelectMediaFile = (selectedFile) => {
+    if (!selectedFile) {
+      setFile(null);
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl('');
+      return;
+    }
+    if (!isSupportedMediaFile(selectedFile)) {
+      setError('Unsupported format. Please select an audio (MP3, WAV, M4A, AAC, OGG, FLAC) or video (MP4, WEBM, MOV, MKV) file.');
+      return;
+    }
+    setError('');
+    setFile(selectedFile);
+    if (isVideoFile(selectedFile)) {
+      setMediaType('video');
+    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(selectedFile));
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -92,15 +144,20 @@ export default function Upload() {
       setError('Uploads are currently disabled by an administrator.');
       return;
     }
-    if (!file) { setError('Please select an audio file'); return; }
-    if (file.size > maxAudioBytes) {
-      setError(`Audio file is larger than ${maxMB}MB. Please choose a smaller file.`);
+    if (!file) { setError('Please select an audio or video file'); return; }
+    if (file.size > maxMediaBytes) {
+      setError(`Media file is larger than ${maxMB}MB. Please choose a smaller file.`);
       return;
     }
     if (coverFile && coverFile.size > MAX_COVER_BYTES) {
       setError('Cover image is larger than 10MB. Please choose a smaller image.');
       return;
     }
+
+    const effectiveMediaType = isVideoFile(file) && mediaType === 'audio' ? 'video' : mediaType;
+    const effectiveAlbum = effectiveMediaType === 'podcast'
+      ? (showName.trim() || album.trim() || 'SmartPlay Podcast')
+      : album.trim();
 
     submittingRef.current = true;
     setUploading(true);
@@ -114,8 +171,13 @@ export default function Upload() {
       const coverDataUrl = coverFile ? await fileToDataUrl(coverFile) : '';
       const song = await uploadSongOffline({
         title,
-        genre: genre || 'other',
-        album,
+        genre: genre || (effectiveMediaType === 'podcast' ? 'chill' : 'other'),
+        album: effectiveAlbum,
+        mediaType: effectiveMediaType,
+        showName: effectiveMediaType === 'podcast' ? (showName.trim() || effectiveAlbum) : '',
+        episodeNumber: effectiveMediaType === 'podcast' ? Number(episodeNumber || 1) : 1,
+        category: effectiveMediaType === 'podcast' ? category : '',
+        description: description.trim(),
         file,
         coverDataUrl
       });
@@ -166,8 +228,17 @@ export default function Upload() {
       formData.append('file', file);
       if (coverFile) formData.append('cover', coverFile);
       formData.append('title', title.trim());
-      formData.append('genre', genre || 'other');
-      formData.append('album', album.trim() || '');
+      formData.append('genre', genre || (effectiveMediaType === 'podcast' ? 'chill' : 'other'));
+      formData.append('album', effectiveAlbum);
+      formData.append('mediaType', effectiveMediaType);
+      if (effectiveMediaType === 'podcast') {
+        formData.append('showName', showName.trim() || effectiveAlbum);
+        formData.append('episodeNumber', String(Number(episodeNumber || 1)));
+        formData.append('category', category);
+      }
+      if (description.trim()) {
+        formData.append('description', description.trim());
+      }
       if (user?.username) formData.append('artistName', user.username);
       if (user?.email) formData.append('artistEmail', user.email);
       if (audioMeta.duration) formData.append('duration', String(audioMeta.duration));
@@ -197,16 +268,19 @@ export default function Upload() {
         setNeedsOnlineSignIn(true);
         setSuccess(
           uploadedSong.status === 'approved'
-            ? 'Song saved offline & published locally. Will sync when connected.'
-            : 'Song saved on this device (not sent to Admin yet). Will sync when connected.'
+            ? 'Media saved offline & published locally. Will sync when connected.'
+            : 'Media saved on this device (not sent to Admin yet). Will sync when connected.'
         );
       } else {
         setSuccess(
           uploadedSong?.status === 'approved'
-            ? 'Song uploaded and published!'
-            : 'Song uploaded to server! Now pending Admin approval.'
+            ? `${effectiveMediaType === 'video' ? 'Video' : effectiveMediaType === 'podcast' ? 'Podcast episode' : 'Song'} uploaded and published!`
+            : `${effectiveMediaType === 'video' ? 'Video' : effectiveMediaType === 'podcast' ? 'Podcast episode' : 'Song'} uploaded to server! Now pending Admin approval.`
         );
-        setTimeout(() => navigate(uploadedSong?.status === 'approved' ? '/library' : '/dashboard'), 1500);
+        const dest = uploadedSong?.status === 'approved'
+          ? (effectiveMediaType === 'podcast' ? '/podcasts' : '/library')
+          : '/dashboard';
+        setTimeout(() => navigate(dest), 1500);
       }
     } catch (err) {
       const status = err?.response?.status;
@@ -249,11 +323,44 @@ export default function Upload() {
     (isOfflineSession || Boolean(getStoredToken()?.startsWith('offline.')));
 
   return (
-    <div style={{ maxWidth: '500px', margin: '40px auto', color: '#fff' }}>
-      <h2>Upload Your Music</h2>
+    <div style={{ maxWidth: '540px', margin: '40px auto', color: '#fff' }}>
+      <h2>Upload Music, Video &amp; Podcasts</h2>
       <p style={{ color: '#888' }}>
-        Upload songs (works online or 100% offline) and earn ZMW {Number(settings?.streamRate ?? 0.004)} per stream and ZMW {Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download.
+        Publish audio tracks, music videos, or podcast episodes (works online or 100% offline) and earn ZMW {Number(settings?.streamRate ?? 0.004)} per stream and ZMW {Number(settings?.downloadRate ?? 0.5).toFixed(2)} per download.
       </p>
+
+      {/* Media Type Switcher */}
+      <div style={{ display: 'flex', gap: '8px', marginTop: '14px', marginBottom: '16px', flexWrap: 'wrap' }}>
+        {[
+          { id: 'audio', label: '🎵 Music Audio' },
+          { id: 'video', label: '🎬 Music Video' },
+          { id: 'podcast', label: '🎙️ Podcast Episode' }
+        ].map((opt) => {
+          const active = mediaType === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setMediaType(opt.id)}
+              style={{
+                flex: 1,
+                minWidth: '120px',
+                padding: '9px 12px',
+                borderRadius: '18px',
+                border: active ? '1px solid #1db954' : '1px solid #333',
+                background: active ? '#1db954' : '#181818',
+                color: active ? '#000' : '#ddd',
+                fontWeight: 'bold',
+                fontSize: '13px',
+                cursor: 'pointer'
+              }}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
       {isOfflineSessionOnline && (
         <div style={{ background: '#f39c1222', border: '1px solid #f39c1244', color: '#f39c12', padding: '12px', borderRadius: '8px', marginBottom: '16px', marginTop: '12px', fontSize: '13px' }}>
           You are using an offline session.{' '}
@@ -284,37 +391,100 @@ export default function Upload() {
           )}
         </div>
       )}
-      <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        <input type="text" placeholder="Song Title *" value={title} onChange={e => setTitle(e.target.value)} required style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }} />
-        <select value={genre} onChange={e => setGenre(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}>
-          <option value="">Select Genre</option>
-          <option value="rock">Rock</option>
-          <option value="pop">Pop</option>
-          <option value="hip-hop">Hip Hop</option>
-          <option value="jazz">Jazz</option>
-          <option value="electronic">Electronic</option>
-          <option value="r&b">R&B</option>
-          <option value="country">Country</option>
-          <option value="chill">Chill</option>
-          <option value="coding">Coding</option>
-          <option value="workout">Workout</option>
-          <option value="worship">Worship</option>
-          <option value="party">Party</option>
-          <option value="other">Other</option>
-        </select>
-        <input type="text" placeholder="Album (optional)" value={album} onChange={e => setAlbum(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }} />
-        <label style={{ color: '#888' }}>Audio File * (max {maxMB}MB)</label>
+      <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <input
+          type="text"
+          placeholder={mediaType === 'podcast' ? 'Episode Title *' : mediaType === 'video' ? 'Video Title *' : 'Song Title *'}
+          value={title}
+          onChange={e => setTitle(e.target.value)}
+          required
+          style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}
+        />
+
+        {mediaType === 'podcast' ? (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+              <input
+                type="text"
+                placeholder="Podcast Show Name *"
+                value={showName}
+                onChange={e => setShowName(e.target.value)}
+                required
+                style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}
+              />
+              <input
+                type="number"
+                min="1"
+                placeholder="Ep #"
+                value={episodeNumber}
+                onChange={e => setEpisodeNumber(e.target.value)}
+                style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}
+              />
+            </div>
+            <select value={category} onChange={e => setCategory(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}>
+              {PODCAST_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
+          </>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <select value={genre} onChange={e => setGenre(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }}>
+              <option value="">Select Genre</option>
+              <option value="rock">Rock</option>
+              <option value="pop">Pop</option>
+              <option value="hip-hop">Hip Hop</option>
+              <option value="jazz">Jazz</option>
+              <option value="electronic">Electronic</option>
+              <option value="r&b">R&B</option>
+              <option value="country">Country</option>
+              <option value="chill">Chill</option>
+              <option value="coding">Coding</option>
+              <option value="workout">Workout</option>
+              <option value="worship">Worship</option>
+              <option value="party">Party</option>
+              <option value="other">Other</option>
+            </select>
+            <input type="text" placeholder="Album / Collection (optional)" value={album} onChange={e => setAlbum(e.target.value)} style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px' }} />
+          </div>
+        )}
+
+        <textarea
+          rows={mediaType === 'podcast' ? 3 : 2}
+          placeholder={mediaType === 'podcast' ? 'Episode summary & show notes...' : 'Description or notes (optional)'}
+          value={description}
+          onChange={e => setDescription(e.target.value)}
+          style={{ padding: '12px', background: '#1a1a1a', border: '1px solid #333', color: '#fff', borderRadius: '8px', resize: 'vertical', fontFamily: 'inherit' }}
+        />
+
+        <label style={{ color: '#aaa', fontSize: '13px' }}>
+          {mediaType === 'video' ? `Video File * (MP4, WEBM, MOV, MKV · max ${maxMB}MB)` : `Audio / Video File * (max ${maxMB}MB)`}
+        </label>
         <input
           type="file"
-          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
-          onChange={e => setFile(e.target.files[0])}
-          style={{ padding: '10px', color: '#fff' }}
+          accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma,.mp4,.m4v,.mov,.mkv,.avi,.ogv,.3gp"
+          onChange={e => handleSelectMediaFile(e.target.files?.[0] || null)}
+          style={{ padding: '10px', color: '#fff', background: '#151515', borderRadius: '8px', border: '1px solid #2b2b2b' }}
         />
-        <label style={{ color: '#888' }}>Cover Image (optional, max 10MB)</label>
+
+        {previewUrl && file && (
+          <div style={{ background: '#141414', border: '1px solid #2b2b2b', borderRadius: '10px', padding: '10px' }}>
+            <div style={{ fontSize: '11px', color: '#888', marginBottom: '6px' }}>
+              {isVideoFile(file) ? 'VIDEO PREVIEW' : 'AUDIO PREVIEW'} · {(file.size / (1024 * 1024)).toFixed(2)} MB
+            </div>
+            {isVideoFile(file) ? (
+              <video controls src={previewUrl} style={{ width: '100%', maxHeight: '220px', borderRadius: '8px', background: '#000' }} />
+            ) : (
+              <audio controls src={previewUrl} style={{ width: '100%' }} />
+            )}
+          </div>
+        )}
+
+        <label style={{ color: '#aaa', fontSize: '13px' }}>Cover Image / Thumbnail (optional, max 10MB)</label>
         <input
           type="file"
           accept="image/*"
-          onChange={e => setCoverFile(e.target.files[0])}
+          onChange={e => setCoverFile(e.target.files?.[0] || null)}
           style={{ padding: '10px', color: '#fff' }}
         />
 
@@ -330,7 +500,13 @@ export default function Upload() {
         )}
 
         <button type="submit" disabled={uploading || uploadsBlocked} style={{ padding: '14px', background: uploading || uploadsBlocked ? '#555' : '#1db954', color: '#000', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: uploading || uploadsBlocked ? 'not-allowed' : 'pointer' }}>
-          {uploading ? `Saving... ${uploadProgress}%` : 'Upload Song'}
+          {uploading
+            ? `Saving... ${uploadProgress}%`
+            : mediaType === 'video'
+              ? 'Upload Music Video'
+              : mediaType === 'podcast'
+                ? 'Publish Podcast Episode'
+                : 'Upload Song'}
         </button>
       </form>
       <div style={{ marginTop: '24px', padding: '16px', background: '#111', borderRadius: '8px' }}>

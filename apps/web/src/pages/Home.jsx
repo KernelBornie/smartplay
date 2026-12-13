@@ -126,12 +126,12 @@ export default function Home() {
       setLocalSongs(updated);
       await refreshOfflineIds();
       if (imported.length === 0) {
-        setMoodNotice('No supported audio files selected (MP3, WAV, M4A, AAC, OGG, FLAC).');
+        setMoodNotice('No supported audio or video files selected (MP3, WAV, M4A, MP4, WEBM, MOV, MKV).');
       } else {
         playTrack(imported[0], updated);
       }
     } catch {
-      setMoodNotice('Could not read audio files from this device.');
+      setMoodNotice('Could not read audio or video files from this device.');
     }
   };
 
@@ -234,8 +234,38 @@ export default function Home() {
                   cursor: 'pointer'
                 }}
               >
-                📱 Play Device Songs
+                📱 Play Audio / Video
               </button>
+              <Link
+                to="/podcasts"
+                style={{
+                  padding: '8px 16px',
+                  background: '#222',
+                  color: '#bb86fc',
+                  border: '1px solid #9b59b655',
+                  borderRadius: '20px',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  textDecoration: 'none'
+                }}
+              >
+                🎙️ Podcasts
+              </Link>
+              <Link
+                to="/live"
+                style={{
+                  padding: '8px 16px',
+                  background: '#e74c3c22',
+                  color: '#ff6b6b',
+                  border: '1px solid #e74c3c55',
+                  borderRadius: '20px',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  textDecoration: 'none'
+                }}
+              >
+                🔴 Live Streams
+              </Link>
               <Link
                 to="/pricing"
                 style={{
@@ -255,7 +285,7 @@ export default function Home() {
                 ref={deviceFileInputRef}
                 type="file"
                 multiple
-                accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+                accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma,.mp4,.m4v,.mov,.mkv,.avi,.ogv,.3gp"
                 onChange={(e) => {
                   handleDeviceFiles(e.target.files);
                   e.target.value = '';
@@ -321,7 +351,7 @@ export default function Home() {
                       </span>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 'bold', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {song.title}
+                          {song.mediaType === 'video' ? '🎬 ' : ''}{song.title}
                         </div>
                         <div style={{ color: '#888', fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {song.artistName}
@@ -504,7 +534,9 @@ export default function Home() {
                       <div style={{ width: '40px', height: '40px', background: '#333', borderRadius: '4px' }} />
                     )}
                     <div style={{ flex: 1 }}>
-                      <div style={{ fontWeight: 'bold' }}>{song.title}</div>
+                      <div style={{ fontWeight: 'bold' }}>
+                        {song.mediaType === 'video' ? '🎬 ' : song.mediaType === 'podcast' ? '🎙️ ' : ''}{song.title}
+                      </div>
                       <div style={{ color: '#888', fontSize: '13px' }}>{song.artistName}</div>
                     </div>
                     <div style={{ color: '#1db954', fontSize: '13px' }}>🔥 {song.plays}</div>

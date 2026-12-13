@@ -35,6 +35,11 @@ export default function Player() {
     eqPreset,
     playerViewMode,
     setPlayerViewMode,
+    playbackRate,
+    playbackRates,
+    setPlaybackRate,
+    videoViewMode,
+    setVideoViewMode,
     sleepTimerMode,
     sleepTimerRemainingSec,
     sleepTimerNotice,
@@ -88,6 +93,16 @@ export default function Player() {
     setShowQueue(target === 'queue' ? (v) => !v : false);
     setShowSleepTimer(target === 'sleep' ? (v) => !v : false);
   };
+
+  const cyclePlaybackRate = () => {
+    const rates = Array.isArray(playbackRates) && playbackRates.length > 0 ? playbackRates : [0.75, 1, 1.25, 1.5, 2];
+    const idx = rates.indexOf(playbackRate);
+    const next = rates[(idx + 1) % rates.length];
+    setPlaybackRate(next);
+  };
+
+  const isVideo = currentTrack?.mediaType === 'video';
+  const isPodcast = currentTrack?.mediaType === 'podcast';
 
   const handleDownload = async () => {
     if (downloading) return;
@@ -645,6 +660,7 @@ export default function Player() {
                 {currentTrack.title}
               </Link>
               <div style={{ color: '#888', fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {isVideo ? '🎬 Video · ' : isPodcast ? '🎙️ Podcast · ' : ''}
                 {currentTrack.artistName || 'Unknown'}
                 {currentTrack.isLocal ? (
                   <span style={{ color: '#1db954', marginLeft: '6px' }}>📱 Device</span>
@@ -766,6 +782,42 @@ export default function Player() {
                 cursor: 'pointer'
               }}
             />
+            {isVideo && (
+              <button
+                type="button"
+                onClick={() => setVideoViewMode(videoViewMode === 'minimized' ? 'floating' : videoViewMode === 'floating' ? 'cinema' : 'floating')}
+                title="Toggle video screen (PiP / Theater)"
+                style={{
+                  background: videoViewMode !== 'minimized' ? '#1db95422' : '#222',
+                  border: videoViewMode !== 'minimized' ? '1px solid #1db954' : '1px solid #333',
+                  color: videoViewMode !== 'minimized' ? '#1db954' : '#fff',
+                  padding: '6px 9px',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  fontWeight: '600',
+                  cursor: 'pointer'
+                }}
+              >
+                🎬 {videoViewMode === 'cinema' ? 'PiP' : videoViewMode === 'minimized' ? 'Show Video' : 'Theater'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={cyclePlaybackRate}
+              title="Playback speed"
+              style={{
+                background: playbackRate !== 1 ? '#1db95422' : '#222',
+                border: playbackRate !== 1 ? '1px solid #1db954' : '1px solid #333',
+                color: playbackRate !== 1 ? '#1db954' : '#ddd',
+                padding: '6px 9px',
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: '700',
+                cursor: 'pointer'
+              }}
+            >
+              {playbackRate}x
+            </button>
             <button
               type="button"
               onClick={() => togglePopover('lyrics')}

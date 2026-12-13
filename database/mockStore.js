@@ -248,8 +248,111 @@ const seedSongMeta = [
   { title: 'Highway Drive', artist: artist1Id, artistName: 'Wizzy Sandando', genre: 'driving', album: 'Open Road', plays: 98, downloads: 3, revenue: 1.89, baseFreq: 392.0, coverImage: '/backgrounds/bg1.jpg' }
 ];
 
+const podcastSeeds = [
+  {
+    _id: '650000000000000000000401',
+    title: 'Inside Zambia’s New Wave Sound',
+    artist: slickBowyId,
+    artistName: 'Slick Bowy',
+    genre: 'chill',
+    album: 'Copperbelt Creator Sessions',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Copperbelt Creator Sessions',
+    episodeNumber: 1,
+    category: 'Music & Culture',
+    description: 'Studio production breakdowns, Lusaka beatmaking stories, and independent artist distribution across Southern Africa.',
+    duration: 1840,
+    fileUrl: '',
+    baseFreq: 196.0,
+    coverImage: '/backgrounds/bg4.jpg',
+    status: 'approved',
+    plays: 312,
+    downloads: 18,
+    revenue: 10.25,
+    price: 0,
+    streamPrice: 0.004,
+    createdAt: new Date(Date.now() - 400000)
+  },
+  {
+    _id: '650000000000000000000402',
+    title: 'Offline-First Audio Engineering for Mobile',
+    artist: artist2Id,
+    artistName: 'Kabombo Kangombe',
+    genre: 'coding',
+    album: 'Lusaka DevCast',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Lusaka DevCast',
+    episodeNumber: 12,
+    category: 'Tech & Coding',
+    description: 'Deep dive into IndexedDB caching, Web Audio API equalizers, Service Workers, and low-bandwidth media streaming.',
+    duration: 2150,
+    fileUrl: '',
+    baseFreq: 246.94,
+    coverImage: '/backgrounds/bg5.jpg',
+    status: 'approved',
+    plays: 265,
+    downloads: 14,
+    revenue: 8.06,
+    price: 0,
+    streamPrice: 0.004,
+    createdAt: new Date(Date.now() - 900000)
+  },
+  {
+    _id: '650000000000000000000403',
+    title: 'Tour Life & Live Stage Energy',
+    artist: artist1Id,
+    artistName: 'Wizzy Sandando',
+    genre: 'party',
+    album: 'Midnight Radio Talk',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Midnight Radio Talk',
+    episodeNumber: 7,
+    category: 'Talk & Stories',
+    description: 'Unfiltered late-night conversations with DJs, sound engineers, and touring performers from Lusaka to Ndola.',
+    duration: 1620,
+    fileUrl: '',
+    baseFreq: 220.0,
+    coverImage: '/backgrounds/bg6.jpg',
+    status: 'approved',
+    plays: 198,
+    downloads: 9,
+    revenue: 5.29,
+    price: 0,
+    streamPrice: 0.004,
+    createdAt: new Date(Date.now() - 1500000)
+  },
+  {
+    _id: '650000000000000000000404',
+    title: 'Morning Mindset & Creative Focus',
+    artist: artist2Id,
+    artistName: 'Kabombo Kangombe',
+    genre: 'worship',
+    album: 'Sunrise Reflections',
+    mediaType: 'podcast',
+    mimeType: 'audio/wav',
+    showName: 'Sunrise Reflections',
+    episodeNumber: 4,
+    category: 'Faith & Wellness',
+    description: 'Guided gratitude, acoustic ambience, and intentional creative habits to start every day grounded.',
+    duration: 1380,
+    fileUrl: '',
+    baseFreq: 293.66,
+    coverImage: '/backgrounds/bg7.jpg',
+    status: 'approved',
+    plays: 149,
+    downloads: 8,
+    revenue: 4.59,
+    price: 0,
+    streamPrice: 0.004,
+    createdAt: new Date(Date.now() - 2200000)
+  }
+];
+
 const songs = [
-  ...featuredUploads,
+  ...featuredUploads.map(s => ({ mediaType: 'audio', mimeType: 'audio/mpeg', ...s })),
   ...seedSongMeta.map((meta, idx) => {
     const diskFile = existingMp3s[idx];
     return {
@@ -259,6 +362,8 @@ const songs = [
       artistName: meta.artistName,
       genre: meta.genre,
       album: meta.album,
+      mediaType: 'audio',
+      mimeType: diskFile ? 'audio/mpeg' : 'audio/wav',
       duration: 180,
       fileUrl: diskFile ? `/uploads/${diskFile}` : '',
       baseFreq: meta.baseFreq,
@@ -271,7 +376,8 @@ const songs = [
       streamPrice: 0.004,
       createdAt: new Date(Date.now() - (idx + 4) * 3600000)
     };
-  })
+  }),
+  ...podcastSeeds
 ];
 
 const streamLogs = songs.slice(0, 4).map((song, idx) => ({
@@ -366,6 +472,7 @@ const appSettings = {
 
 const subscriptionTransactions = [];
 const playlists = [];
+const liveStreams = [];
 
 function recordSubscriptionTransaction(tx = {}) {
   if (tx.stripeSessionId && subscriptionTransactions.some((t) => t.stripeSessionId === tx.stripeSessionId)) {
@@ -459,6 +566,19 @@ function loadPersistedStore() {
       playlists.push(...data.playlists.slice(0, 500));
     }
 
+    if (Array.isArray(data.liveStreams)) {
+      liveStreams.length = 0;
+      liveStreams.push(
+        ...data.liveStreams.slice(0, 100).map((stream) => ({
+          ...stream,
+          // Server restart resets active socket connections so stale broadcasts close cleanly
+          status: stream.status === 'live' ? 'ended' : (stream.status || 'ended'),
+          viewerCount: 0,
+          endedAt: stream.status === 'live' ? (stream.endedAt || new Date().toISOString()) : stream.endedAt
+        }))
+      );
+    }
+
     if (data.appSettings && typeof data.appSettings === 'object') {
       Object.assign(appSettings, data.appSettings);
     }
@@ -481,6 +601,7 @@ function saveStore() {
       activityLogs: activityLogs.slice(0, 250),
       subscriptionTransactions: subscriptionTransactions.slice(0, 500),
       playlists: playlists.slice(0, 500),
+      liveStreams: liveStreams.slice(0, 100),
       appSettings,
       savedAt: new Date().toISOString()
     };
@@ -704,6 +825,7 @@ module.exports = {
   subscriptionTransactions,
   recordSubscriptionTransaction,
   playlists,
+  liveStreams,
   saveStore,
   findSongById,
   getDemoAudioBuffer,

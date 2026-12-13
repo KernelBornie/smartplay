@@ -18,6 +18,8 @@ import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import Pricing from './pages/Pricing';
 import ArtistPortal from './pages/ArtistPortal';
+import Podcasts from './pages/Podcasts';
+import Live from './pages/Live';
 import ListeningStatsPanel from './components/ListeningStatsPanel';
 import Player from './components/Player';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAComponents';
@@ -142,6 +144,8 @@ export default function App() {
         </div>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <Link to="/library">Library</Link>
+          <Link to="/podcasts" style={{ color: '#bb86fc', fontWeight: '600' }}>Podcasts</Link>
+          <Link to="/live" style={{ color: '#e74c3c', fontWeight: '600' }}>Live</Link>
           <Link to="/downloads">Offline</Link>
           <Link to="/playlists">Playlists</Link>
           <Link to="/pricing" style={{ color: '#1db954', fontWeight: '600' }}>Plans</Link>
@@ -200,6 +204,9 @@ export default function App() {
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/library" element={<Library />} />
+          <Route path="/podcasts" element={<Podcasts />} />
+          <Route path="/live" element={<Live />} />
+          <Route path="/live/:id" element={<Live />} />
           <Route path="/downloads" element={<Library initialTab="downloads" />} />
           <Route path="/playlists" element={<Playlists />} />
           <Route path="/pricing" element={<Pricing />} />

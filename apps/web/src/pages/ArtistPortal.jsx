@@ -4,7 +4,7 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { resolveAssetUrl } from '../config';
-import { saveAudioBlobOffline, isAudioFile } from '../services/offlineStore';
+import { saveAudioBlobOffline, isSupportedMediaFile, isVideoFile } from '../services/offlineStore';
 import {
   uploadSongOffline,
   fileToDataUrl,
@@ -65,10 +65,15 @@ export default function ArtistPortal() {
   const [queuedUploads, setQueuedUploads] = useState(() => getQueuedUploadItems());
 
   // Upload form state
+  const [mediaType, setMediaType] = useState('audio');
   const [title, setTitle] = useState('');
   const [artistName, setArtistName] = useState(() => user?.username || '');
   const [genre, setGenre] = useState('chill');
   const [album, setAlbum] = useState('');
+  const [showName, setShowName] = useState('');
+  const [episodeNumber, setEpisodeNumber] = useState('1');
+  const [category, setCategory] = useState('Music & Culture');
+  const [description, setDescription] = useState('');
   const [audioFile, setAudioFile] = useState(null);
   const [audioPreviewUrl, setAudioPreviewUrl] = useState('');
   const [audioMeta, setAudioMeta] = useState({ duration: 0, bitRate: 0 });
@@ -86,7 +91,7 @@ export default function ArtistPortal() {
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'pending' | 'approved' | 'rejected'
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState(null);
-  const [editForm, setEditForm] = useState({ title: '', genre: 'chill', album: '' });
+  const [editForm, setEditForm] = useState({ title: '', genre: 'chill', album: '', mediaType: 'audio', showName: '', category: '', description: '' });
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [busyTrackId, setBusyTrackId] = useState(null);
   const [activatingArtist, setActivatingArtist] = useState(false);
@@ -123,7 +128,7 @@ export default function ArtistPortal() {
 
       if (!isOfflineSessionToken() && (typeof navigator === 'undefined' || navigator.onLine)) {
         const [subsRes, settingsRes] = await Promise.all([
-          api.get('/api/music/songs/my-submissions', { _skipOfflineFallback: true }).catch(() => null),
+          api.get('/api/music/songs/my-submissions').catch(() => null),
           api.get('/admin/public-settings').catch(() => null)
         ]);
 
@@ -192,12 +197,15 @@ export default function ArtistPortal() {
 
   const handleSelectAudio = async (selectedFile) => {
     if (!selectedFile) return;
-    if (!isAudioFile(selectedFile)) {
-      setError('Unsupported audio file. Please select MP3, WAV, M4A, AAC, OGG, or FLAC.');
+    if (!isSupportedMediaFile(selectedFile)) {
+      setError('Unsupported file. Please select audio (MP3, WAV, M4A, AAC, OGG, FLAC) or video (MP4, WEBM, MOV, MKV).');
       return;
     }
     setError('');
     setAudioFile(selectedFile);
+    if (isVideoFile(selectedFile)) {
+      setMediaType('video');
+    }
     if (!title.trim()) {
       const cleanName = selectedFile.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' ').trim();
       setTitle(cleanName);
@@ -225,27 +233,29 @@ export default function ArtistPortal() {
     setActivatingArtist(true);
     setError('');
     try {
-      const res = await api.post('/auth/become-artist', {}, { _skipOfflineFallback: true });
+      const res = await api.post('/auth/become-artist', {});
       const nextToken = res.data?.data?.token;
       const nextUser = res.data?.data?.user;
       if (nextUser) {
         updateSessionUser(nextUser, nextToken || null);
-        setSuccess('Artist Portal activated! You can now upload tracks for admin approval.');
+        setSuccess('Artist Portal activated! You can now upload tracks offline or online for admin approval.');
       }
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Sign in online to activate your Artist Portal.');
+      setError(err.response?.data?.error?.message || 'Could not activate Artist Portal.');
     } finally {
       setActivatingArtist(false);
     }
   };
 
-  const maxMB = Number(settings?.maxUploadSizeMB ?? 50);
+  const maxMB = Number(settings?.maxUploadSizeMB ?? 200);
   const maxAudioBytes = maxMB * 1024 * 1024;
   const uploadsBlocked = settings?.allowUploads === false && user?.role !== 'admin';
 
   const resetForm = () => {
     setTitle('');
     setAlbum('');
+    setShowName('');
+    setDescription('');
     setAudioFile(null);
     if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
     setAudioPreviewUrl('');
@@ -263,17 +273,22 @@ export default function ArtistPortal() {
       return;
     }
     if (!title.trim()) {
-      setError('Track title is required.');
+      setError('Title is required.');
       return;
     }
     if (!audioFile) {
-      setError('Please select an audio file to upload.');
+      setError('Please select an audio or video file to upload.');
       return;
     }
     if (audioFile.size > maxAudioBytes) {
-      setError(`Audio file exceeds the ${maxMB}MB maximum size limit.`);
+      setError(`Media file exceeds the ${maxMB}MB maximum size limit.`);
       return;
     }
+
+    const effectiveMediaType = isVideoFile(audioFile) && mediaType === 'audio' ? 'video' : mediaType;
+    const effectiveAlbum = effectiveMediaType === 'podcast'
+      ? (showName.trim() || album.trim() || 'SmartPlay Podcast')
+      : album.trim();
 
     submittingRef.current = true;
     setUploading(true);
@@ -287,7 +302,12 @@ export default function ArtistPortal() {
       await uploadSongOffline({
         title: title.trim(),
         genre: genre || 'other',
-        album: album.trim(),
+        album: effectiveAlbum,
+        mediaType: effectiveMediaType,
+        showName: effectiveMediaType === 'podcast' ? (showName.trim() || effectiveAlbum) : '',
+        episodeNumber: effectiveMediaType === 'podcast' ? Number(episodeNumber || 1) : 1,
+        category: effectiveMediaType === 'podcast' ? category : '',
+        description: description.trim(),
         file: audioFile,
         coverDataUrl
       });
@@ -299,7 +319,7 @@ export default function ArtistPortal() {
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       try {
-        await saveOfflineFallback('Track saved in offline queue and will be submitted to Admin once online.');
+        await saveOfflineFallback('Saved in offline queue and will be submitted to Admin once online.');
       } catch (err) {
         setError(err.message || 'Offline save failed.');
       } finally {
@@ -325,7 +345,16 @@ export default function ArtistPortal() {
       formData.append('artistName', (artistName || user?.username || '').trim());
       if (user?.email) formData.append('artistEmail', user.email);
       formData.append('genre', genre || 'other');
-      formData.append('album', album.trim());
+      formData.append('album', effectiveAlbum);
+      formData.append('mediaType', effectiveMediaType);
+      if (effectiveMediaType === 'podcast') {
+        formData.append('showName', showName.trim() || effectiveAlbum);
+        formData.append('episodeNumber', String(Number(episodeNumber || 1)));
+        formData.append('category', category);
+      }
+      if (description.trim()) {
+        formData.append('description', description.trim());
+      }
       if (audioMeta.duration) formData.append('duration', String(audioMeta.duration));
       if (audioMeta.bitRate) formData.append('bitRate', String(audioMeta.bitRate));
 
@@ -398,7 +427,11 @@ export default function ArtistPortal() {
     setEditForm({
       title: song.title || '',
       genre: song.genre || 'other',
-      album: song.album || ''
+      album: song.album || '',
+      mediaType: song.mediaType || 'audio',
+      showName: song.showName || '',
+      category: song.category || '',
+      description: song.description || ''
     });
   };
 
@@ -414,8 +447,12 @@ export default function ArtistPortal() {
         title: editForm.title.trim(),
         genre: editForm.genre,
         album: editForm.album.trim(),
+        mediaType: editForm.mediaType,
+        showName: editForm.showName.trim(),
+        category: editForm.category.trim(),
+        description: editForm.description.trim(),
         resubmit
-      }, { _skipOfflineFallback: true });
+      });
       setEditingId(null);
       setSuccess(resubmit ? `"${editForm.title.trim()}" resubmitted for Admin approval!` : 'Track details updated.');
       window.dispatchEvent(new CustomEvent('smartplay:songs-updated'));
@@ -431,7 +468,7 @@ export default function ArtistPortal() {
     setBusyTrackId(song._id);
     setError('');
     try {
-      await api.put(`/api/music/songs/${song._id}`, { resubmit: true }, { _skipOfflineFallback: true });
+      await api.put(`/api/music/songs/${song._id}`, { resubmit: true });
       setSuccess(`"${song.title}" resubmitted for Admin approval.`);
       window.dispatchEvent(new CustomEvent('smartplay:songs-updated'));
       await loadPortalData();
@@ -446,7 +483,7 @@ export default function ArtistPortal() {
     setBusyTrackId(song._id);
     setError('');
     try {
-      await api.delete(`/api/music/songs/${song._id}`, { _skipOfflineFallback: true });
+      await api.delete(`/api/music/songs/${song._id}`);
       setConfirmDeleteId(null);
       setSuccess(`Removed "${song.title}" from submissions.`);
       window.dispatchEvent(new CustomEvent('smartplay:songs-updated'));
@@ -576,8 +613,8 @@ export default function ArtistPortal() {
       </div>
 
       {isOfflineSession && (
-        <div style={{ background: '#f39c1222', border: '1px solid #f39c1244', color: '#f7c568', padding: '12px 16px', borderRadius: '10px', fontSize: '13px' }}>
-          You are in an offline session. Sign in online to submit tracks directly to the Admin approval queue.
+        <div style={{ background: '#1db9541a', border: '1px solid #1db95444', color: '#8ef0b0', padding: '12px 16px', borderRadius: '10px', fontSize: '13px' }}>
+          Offline mode active — uploads, edits, and withdrawals work locally and sync automatically once connected.
         </div>
       )}
       {error && (
@@ -609,13 +646,43 @@ export default function ArtistPortal() {
           }}
         >
           <div>
-            <h3 style={{ margin: '0 0 4px', fontSize: '19px' }}>Upload &amp; Submit Track</h3>
+            <h3 style={{ margin: '0 0 4px', fontSize: '19px' }}>Upload &amp; Submit Media</h3>
             <p style={{ color: '#888', fontSize: '12px', margin: 0 }}>
-              ZMW {Number(settings?.streamRate ?? 0.004)}/stream · ZMW {Number(settings?.downloadRate ?? 0.5).toFixed(2)}/download
+              Music audio, videos &amp; podcasts · ZMW {Number(settings?.streamRate ?? 0.004)}/stream · ZMW {Number(settings?.downloadRate ?? 0.5).toFixed(2)}/download
             </p>
           </div>
 
-          {/* Drag & Drop Audio Picker */}
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {[
+              { id: 'audio', label: '🎵 Audio' },
+              { id: 'video', label: '🎬 Video' },
+              { id: 'podcast', label: '🎙️ Podcast' }
+            ].map((tab) => {
+              const active = mediaType === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMediaType(tab.id)}
+                  style={{
+                    flex: 1,
+                    padding: '7px 10px',
+                    borderRadius: '14px',
+                    border: active ? '1px solid #1db954' : '1px solid #333',
+                    background: active ? '#1db95422' : '#181818',
+                    color: active ? '#1db954' : '#ccc',
+                    fontWeight: '700',
+                    fontSize: '12px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Drag & Drop Audio / Video Picker */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -638,19 +705,21 @@ export default function ArtistPortal() {
               cursor: 'pointer'
             }}
           >
-            <div style={{ fontSize: '26px', marginBottom: '6px' }}>{audioFile ? '🎵' : '☁'}</div>
+            <div style={{ fontSize: '26px', marginBottom: '6px' }}>
+              {audioFile ? (isVideoFile(audioFile) ? '🎬' : '🎵') : '☁'}
+            </div>
             <div style={{ fontWeight: '600', fontSize: '14px', color: audioFile ? '#1db954' : '#fff' }}>
-              {audioFile ? audioFile.name : `Drop audio file here or click to browse (max ${maxMB}MB)`}
+              {audioFile ? audioFile.name : `Drop audio or video file here or click to browse (max ${maxMB}MB)`}
             </div>
             <div style={{ fontSize: '12px', color: '#888', marginTop: '4px' }}>
               {audioFile
                 ? `${(audioFile.size / (1024 * 1024)).toFixed(2)} MB${audioMeta.duration ? ` · ${formatDuration(audioMeta.duration)}` : ''}`
-                : 'MP3, WAV, M4A, AAC, OGG, FLAC supported'}
+                : 'Audio (MP3, WAV, M4A, OGG, FLAC) & Video (MP4, WEBM, MOV, MKV)'}
             </div>
             <input
               ref={audioInputRef}
               type="file"
-              accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma"
+              accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus,.webm,.wma,.mp4,.m4v,.mov,.mkv,.avi,.ogv,.3gp"
               onChange={(e) => {
                 if (e.target.files?.[0]) handleSelectAudio(e.target.files[0]);
                 e.target.value = '';
@@ -661,8 +730,14 @@ export default function ArtistPortal() {
 
           {audioPreviewUrl && (
             <div style={{ background: '#181818', border: '1px solid #282828', borderRadius: '10px', padding: '10px 12px' }}>
-              <div style={{ fontSize: '11px', color: '#888', marginBottom: '6px' }}>PRE-SUBMISSION AUDIO PREVIEW</div>
-              <audio controls src={audioPreviewUrl} style={{ width: '100%', height: '34px' }} />
+              <div style={{ fontSize: '11px', color: '#888', marginBottom: '6px' }}>
+                {isVideoFile(audioFile) ? 'PRE-SUBMISSION VIDEO PREVIEW' : 'PRE-SUBMISSION AUDIO PREVIEW'}
+              </div>
+              {isVideoFile(audioFile) ? (
+                <video controls src={audioPreviewUrl} style={{ width: '100%', maxHeight: '200px', borderRadius: '8px', background: '#000' }} />
+              ) : (
+                <audio controls src={audioPreviewUrl} style={{ width: '100%', height: '34px' }} />
+              )}
             </div>
           )}
 
@@ -705,37 +780,72 @@ export default function ArtistPortal() {
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <input
                 type="text"
-                placeholder="Track Title *"
+                placeholder={mediaType === 'podcast' ? 'Episode Title *' : mediaType === 'video' ? 'Video Title *' : 'Track Title *'}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 required
               />
               <input
                 type="text"
-                placeholder="Artist Display Name"
+                placeholder="Artist / Host Display Name"
                 value={artistName}
                 onChange={(e) => setArtistName(e.target.value)}
               />
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-            <select
-              value={genre}
-              onChange={(e) => setGenre(e.target.value)}
-              style={{ padding: '12px', borderRadius: '8px', border: '1px solid #333', background: '#1a1a1a', color: '#fff', fontSize: '14px' }}
-            >
-              {GENRES.map((g) => (
-                <option key={g.value} value={g.value}>{g.label}</option>
-              ))}
-            </select>
-            <input
-              type="text"
-              placeholder="Album / EP (optional)"
-              value={album}
-              onChange={(e) => setAlbum(e.target.value)}
-            />
-          </div>
+          {mediaType === 'podcast' ? (
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+              <input
+                type="text"
+                placeholder="Podcast Show Name"
+                value={showName}
+                onChange={(e) => setShowName(e.target.value)}
+              />
+              <input
+                type="number"
+                min="1"
+                placeholder="Ep #"
+                value={episodeNumber}
+                onChange={(e) => setEpisodeNumber(e.target.value)}
+              />
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                style={{ gridColumn: '1 / -1', padding: '12px', borderRadius: '8px', border: '1px solid #333', background: '#1a1a1a', color: '#fff', fontSize: '14px' }}
+              >
+                {['Music & Culture', 'Tech & Coding', 'Talk & Stories', 'Faith & Wellness', 'Business & Hustle', 'Comedy', 'News & Society'].map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <select
+                value={genre}
+                onChange={(e) => setGenre(e.target.value)}
+                style={{ padding: '12px', borderRadius: '8px', border: '1px solid #333', background: '#1a1a1a', color: '#fff', fontSize: '14px' }}
+              >
+                {GENRES.map((g) => (
+                  <option key={g.value} value={g.value}>{g.label}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                placeholder="Album / EP (optional)"
+                value={album}
+                onChange={(e) => setAlbum(e.target.value)}
+              />
+            </div>
+          )}
+
+          <textarea
+            rows={2}
+            placeholder={mediaType === 'podcast' ? 'Episode notes / description...' : 'Description or credits (optional)'}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #333', background: '#1a1a1a', color: '#fff', fontSize: '13px', resize: 'vertical', fontFamily: 'inherit' }}
+          />
 
           {uploading && (
             <div style={{ background: '#1a1a1a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #333' }}>
@@ -941,12 +1051,17 @@ export default function ArtistPortal() {
                           {isCurrent && isPlaying ? '⏸' : '▶'}
                         </button>
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: '700', fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {song.title}
+                          <div style={{ fontWeight: '700', fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span>
+                              {song.mediaType === 'video' ? '🎬 ' : song.mediaType === 'podcast' ? '🎙️ ' : '🎵 '}
+                              {song.title}
+                            </span>
                           </div>
                           <div style={{ fontSize: '12px', color: '#888', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginTop: '2px' }}>
-                            <span style={{ textTransform: 'capitalize' }}>{song.genre || 'other'}</span>
-                            {song.album && <span>· {song.album}</span>}
+                            <span style={{ textTransform: 'capitalize' }}>
+                              {song.mediaType === 'video' ? 'Video' : song.mediaType === 'podcast' ? 'Podcast' : song.genre || 'other'}
+                            </span>
+                            {(song.showName || song.album) && <span>· {song.showName || song.album}</span>}
                             <span>· {song.plays || 0} plays</span>
                             <span>· ZMW {Number(song.revenue || 0).toFixed(2)}</span>
                           </div>
@@ -975,7 +1090,16 @@ export default function ArtistPortal() {
                           placeholder="Track title"
                           style={{ padding: '8px 10px', fontSize: '13px' }}
                         />
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                          <select
+                            value={editForm.mediaType || 'audio'}
+                            onChange={(e) => setEditForm({ ...editForm, mediaType: e.target.value })}
+                            style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid #333', background: '#1a1a1a', color: '#fff', fontSize: '13px' }}
+                          >
+                            <option value="audio">Audio</option>
+                            <option value="video">Video</option>
+                            <option value="podcast">Podcast</option>
+                          </select>
                           <select
                             value={editForm.genre}
                             onChange={(e) => setEditForm({ ...editForm, genre: e.target.value })}
@@ -989,7 +1113,7 @@ export default function ArtistPortal() {
                             type="text"
                             value={editForm.album}
                             onChange={(e) => setEditForm({ ...editForm, album: e.target.value })}
-                            placeholder="Album / EP"
+                            placeholder="Album / Show"
                             style={{ padding: '8px 10px', fontSize: '13px' }}
                           />
                         </div>

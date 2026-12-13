@@ -103,9 +103,11 @@ app.use('/auth', authLimiter, require('./routes/auth'));
 // ═══════════════ SUBSCRIPTIONS & BILLING ═══════════════
 app.use('/api/subscriptions', subscriptionsRouter);
 
-// ═══════════════ MUSIC ROUTES (mounted directly for single-port AI Studio runtime) ═══════════════
+// ═══════════════ MUSIC, PODCASTS & LIVE ROUTES (mounted directly for single-port AI Studio runtime) ═══════════════
 const songsRouter = require('../../music-service/src/routes/songs');
 app.use('/api/music/songs', songsRouter);
+app.use('/api/podcasts', require('./routes/podcasts'));
+app.use('/api/live', require('./routes/live'));
 
 // Direct alias for /stream/:id used by PlayerPage
 app.get('/stream/:id', (req, res, next) => {

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 const PLAN_HIGHLIGHTS = {
   free: [
@@ -30,6 +31,7 @@ function formatZMW(value) {
 
 export default function Pricing() {
   const { user, updateSessionUser } = useAuth();
+  const isOnline = useOnlineStatus();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
@@ -257,7 +259,22 @@ export default function Pricing() {
         </div>
       </div>
 
-      {!stripeConfigured && (
+      {!isOnline && (
+        <div style={{
+          background: '#f39c1218',
+          border: '1px solid #f39c1255',
+          color: '#f7c568',
+          padding: '14px 18px',
+          borderRadius: '12px',
+          marginBottom: '20px',
+          fontSize: '13px',
+          lineHeight: 1.5
+        }}>
+          <strong>Offline Mode:</strong> Cached plan details are available below. You can switch to the Free plan offline anytime; paid Stripe checkouts require an internet connection.
+        </div>
+      )}
+
+      {isOnline && !stripeConfigured && (
         <div style={{
           background: '#f39c1218',
           border: '1px solid #f39c1255',

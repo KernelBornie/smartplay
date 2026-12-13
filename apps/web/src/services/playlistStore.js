@@ -1,4 +1,5 @@
 import api from './api';
+import { enqueueSyncAction } from './offlineEngine';
 
 const PLAYLISTS_KEY = 'smartplay_playlists_v1';
 
@@ -33,26 +34,35 @@ function normalizePlaylistSong(song) {
 }
 
 function syncUpsertPlaylistRemote(playlist) {
-  if (!playlist || !hasOnlineAuth()) return;
+  if (!playlist) return;
+  const payload = {
+    id: playlist.id,
+    name: playlist.name,
+    description: playlist.description || '',
+    songs: playlist.songs || []
+  };
+  if (!hasOnlineAuth()) {
+    enqueueSyncAction({ type: 'SYNC_PLAYLIST_UPSERT', payload });
+    return;
+  }
   api
-    .post(
-      '/api/music/songs/playlists',
-      {
-        id: playlist.id,
-        name: playlist.name,
-        description: playlist.description || '',
-        songs: playlist.songs || []
-      },
-      { _skipOfflineFallback: true }
-    )
-    .catch(() => {});
+    .post('/api/music/songs/playlists', payload, { _skipOfflineFallback: true })
+    .catch(() => {
+      enqueueSyncAction({ type: 'SYNC_PLAYLIST_UPSERT', payload });
+    });
 }
 
 function syncDeletePlaylistRemote(id) {
-  if (!id || !hasOnlineAuth()) return;
+  if (!id) return;
+  if (!hasOnlineAuth()) {
+    enqueueSyncAction({ type: 'SYNC_PLAYLIST_DELETE', payload: { id } });
+    return;
+  }
   api
     .delete(`/api/music/songs/playlists/${encodeURIComponent(id)}`, { _skipOfflineFallback: true })
-    .catch(() => {});
+    .catch(() => {
+      enqueueSyncAction({ type: 'SYNC_PLAYLIST_DELETE', payload: { id } });
+    });
 }
 
 export function getPlaylists() {

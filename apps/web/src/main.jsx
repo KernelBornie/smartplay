@@ -6,7 +6,7 @@ import App from './App';
 import { AuthProvider } from './context/AuthContext';
 import { PlayerProvider } from './context/PlayerContext';
 import api from './services/api';
-import { flushSyncQueue } from './services/offlineEngine';
+import { flushSyncQueue, warmOfflineCache } from './services/offlineEngine';
 import './index.css';
 
 const updateSW = registerSW({
@@ -33,6 +33,16 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
 
 if (typeof navigator !== 'undefined' && navigator.onLine) {
   flushSyncQueue(api).catch(() => {});
+  setTimeout(() => {
+    warmOfflineCache(api).catch(() => {});
+  }, 1200);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    flushSyncQueue(api).catch(() => {});
+    warmOfflineCache(api).catch(() => {});
+  });
 }
 
 ReactDOM.createRoot(document.getElementById('root')).render(

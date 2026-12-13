@@ -6,6 +6,12 @@ const songSchema = new mongoose.Schema({
   artistName: { type: String },
   genre: { type: String, default: 'other' },
   album: { type: String },
+  mediaType: { type: String, enum: ['audio', 'video', 'podcast'], default: 'audio' },
+  mimeType: { type: String, default: '' },
+  description: { type: String, default: '' },
+  showName: { type: String, default: '' },
+  episodeNumber: { type: Number, default: 1 },
+  category: { type: String, default: '' },
   duration: { type: Number, default: 0 },
   fileSize: { type: Number, default: 0 },
   bitRate: { type: Number, default: 0 },
@@ -20,7 +26,7 @@ const songSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
-songSchema.index({ status: 1, genre: 1 });
+songSchema.index({ status: 1, genre: 1, mediaType: 1 });
 songSchema.index({ artist: 1 });
 
 module.exports = mongoose.model('Song', songSchema);

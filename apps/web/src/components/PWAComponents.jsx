@@ -505,7 +505,7 @@ export function OfflineIndicator() {
           )
         ) : (
           <span>
-            📡 Offline Mode — All features active locally
+            📡 Offline Mode — 100% Local Playback & Sync Active
             {pendingCount > 0 ? ` (${pendingCount} queued)` : ''}
           </span>
         )}

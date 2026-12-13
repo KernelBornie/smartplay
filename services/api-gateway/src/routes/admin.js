@@ -797,9 +797,15 @@ router.post('/reject-song', adminAuth, async (req, res, next) => {
 router.put('/songs/:id', adminAuth, async (req, res, next) => {
   try {
     const updates = {};
-    ['title', 'artistName', 'genre', 'album', 'status'].forEach((field) => {
+    ['title', 'artistName', 'genre', 'album', 'status', 'mediaType', 'description', 'showName', 'category'].forEach((field) => {
       if (req.body[field] !== undefined) updates[field] = typeof req.body[field] === 'string' ? req.body[field].trim() : req.body[field];
     });
+    if (req.body.episodeNumber !== undefined && !Number.isNaN(Number(req.body.episodeNumber))) {
+      updates.episodeNumber = Math.max(1, Number(req.body.episodeNumber));
+    }
+    if (updates.mediaType && !['audio', 'video', 'podcast'].includes(updates.mediaType)) {
+      throw AppError.badRequest('Invalid mediaType');
+    }
     if (updates.status && !['pending', 'approved', 'rejected'].includes(updates.status)) {
       throw AppError.badRequest('Invalid song status');
     }
