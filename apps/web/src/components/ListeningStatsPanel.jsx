@@ -9,6 +9,7 @@ import {
   clearListeningHistory
 } from '../services/listeningHistory';
 import { isOfflineSessionToken } from '../services/offlineEngine';
+import AddToPlaylistModal from './AddToPlaylistModal';
 
 const GENRE_COLORS = ['#1db954', '#3498db', '#f39c12', '#9b59b6', '#e67e22', '#1abc9c', '#e74c3c'];
 
@@ -47,6 +48,7 @@ export default function ListeningStatsPanel() {
   const [selectedGenre, setSelectedGenre] = useState('all');
   const [search, setSearch] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [playlistTarget, setPlaylistTarget] = useState(null);
 
   const loadHistory = useCallback(async () => {
     const localEntries = getLocalListeningHistory(user);
@@ -323,6 +325,26 @@ export default function ListeningStatsPanel() {
                     }}>
                       {track.playCount} {track.playCount === 1 ? 'play' : 'plays'}
                     </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPlaylistTarget(track);
+                      }}
+                      title="Add to custom playlist"
+                      style={{
+                        padding: '4px 8px',
+                        background: '#252525',
+                        color: '#ddd',
+                        border: '1px solid #353535',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                        flexShrink: 0
+                      }}
+                    >
+                      ＋
+                    </button>
                   </div>
                 );
               })}
@@ -406,31 +428,56 @@ export default function ListeningStatsPanel() {
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => playTrack(songObj, playableHistoryList)}
-                    style={{
-                      width: '34px',
-                      height: '34px',
-                      borderRadius: '50%',
-                      border: 'none',
-                      background: '#1db954',
-                      color: '#000',
-                      fontSize: '13px',
-                      fontWeight: 'bold',
-                      cursor: 'pointer',
-                      flexShrink: 0
-                    }}
-                    title="Play again"
-                  >
-                    {isCurrent && isPlaying ? '⏸' : '▶'}
-                  </button>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => setPlaylistTarget(songObj)}
+                      title="Add to custom playlist"
+                      style={{
+                        padding: '6px 10px',
+                        background: '#222',
+                        color: '#ddd',
+                        border: '1px solid #333',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      ＋ Playlist
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => playTrack(songObj, playableHistoryList)}
+                      style={{
+                        width: '34px',
+                        height: '34px',
+                        borderRadius: '50%',
+                        border: 'none',
+                        background: '#1db954',
+                        color: '#000',
+                        fontSize: '13px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer',
+                        flexShrink: 0
+                      }}
+                      title="Play again"
+                    >
+                      {isCurrent && isPlaying ? '⏸' : '▶'}
+                    </button>
+                  </div>
                 </div>
               );
             })}
           </div>
         )}
       </div>
+
+      {playlistTarget && (
+        <AddToPlaylistModal
+          song={playlistTarget}
+          onClose={() => setPlaylistTarget(null)}
+        />
+      )}
     </div>
   );
 }

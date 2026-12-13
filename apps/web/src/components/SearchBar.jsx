@@ -3,9 +3,16 @@ export default function SearchBar({
   onChange,
   sourceFilter = 'all',
   onSourceFilterChange,
+  sourceTabs,
   resultCount,
   placeholder = 'Search local & online songs by title or artist...'
 }) {
+  const tabs = sourceTabs || [
+    { id: 'all', label: 'All' },
+    { id: 'online', label: 'Online' },
+    { id: 'local', label: '📱 Local' }
+  ];
+
   return (
     <div
       style={{
@@ -61,11 +68,7 @@ export default function SearchBar({
 
       {onSourceFilterChange && (
         <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-          {[
-            { id: 'all', label: 'All' },
-            { id: 'online', label: 'Online' },
-            { id: 'local', label: '📱 Local' }
-          ].map((tab) => {
+          {tabs.map((tab) => {
             const active = sourceFilter === tab.id;
             return (
               <button

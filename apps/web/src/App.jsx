@@ -61,7 +61,7 @@ function NavBackButton() {
 
 export default function App() {
   const { user, logout } = useAuth();
-  const { currentTrack } = usePlayer();
+  const { currentTrack, playerViewMode } = usePlayer();
   const [appSettings, setAppSettings] = useState(() => getAppSettingsOffline());
 
   useEffect(() => {
@@ -91,7 +91,7 @@ export default function App() {
   }, [appSettings?.siteName]);
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', paddingBottom: currentTrack ? '110px' : 0 }}>
+    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', paddingBottom: currentTrack ? (playerViewMode === 'bar' ? '110px' : '24px') : 0 }}>
       <OfflineIndicator />
 
       {appSettings?.announcementBanner && (

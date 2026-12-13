@@ -12,6 +12,7 @@ import {
   syncAllSongsOffline,
   downloadSongFile
 } from '../services/offlineStore';
+import AddToPlaylistModal from './AddToPlaylistModal';
 
 function formatBytes(bytes) {
   const value = Number(bytes) || 0;
@@ -56,6 +57,7 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
   const [batchProgress, setBatchProgress] = useState(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [notice, setNotice] = useState('');
+  const [playlistTarget, setPlaylistTarget] = useState(null);
   const abortControllerRef = useRef(null);
 
   const loadOfflineState = useCallback(async () => {
@@ -554,6 +556,22 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
                     </div>
 
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        onClick={() => setPlaylistTarget(song)}
+                        title="Add downloaded track to custom playlist"
+                        style={{
+                          padding: '7px 11px',
+                          background: '#222',
+                          color: '#fff',
+                          border: '1px solid #333',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        ＋ Playlist
+                      </button>
                       {!song.isLocal && (
                         <button
                           type="button"
@@ -677,29 +695,54 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleCacheOne(song)}
-                      disabled={isCaching}
-                      style={{
-                        padding: '8px 14px',
-                        background: isCaching ? '#222' : '#1db954',
-                        color: isCaching ? '#aaa' : '#000',
-                        border: 'none',
-                        borderRadius: '8px',
-                        fontWeight: '700',
-                        fontSize: '12px',
-                        cursor: isCaching ? 'not-allowed' : 'pointer'
-                      }}
-                    >
-                      {isCaching ? 'Caching...' : '📥 Cache Offline'}
-                    </button>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        onClick={() => setPlaylistTarget(song)}
+                        title="Add track to custom playlist"
+                        style={{
+                          padding: '8px 12px',
+                          background: '#222',
+                          color: '#fff',
+                          border: '1px solid #333',
+                          borderRadius: '8px',
+                          fontSize: '12px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        ＋ Playlist
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCacheOne(song)}
+                        disabled={isCaching}
+                        style={{
+                          padding: '8px 14px',
+                          background: isCaching ? '#222' : '#1db954',
+                          color: isCaching ? '#aaa' : '#000',
+                          border: 'none',
+                          borderRadius: '8px',
+                          fontWeight: '700',
+                          fontSize: '12px',
+                          cursor: isCaching ? 'not-allowed' : 'pointer'
+                        }}
+                      >
+                        {isCaching ? 'Caching...' : '📥 Cache Offline'}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </div>
           )}
         </div>
+      )}
+
+      {playlistTarget && (
+        <AddToPlaylistModal
+          song={playlistTarget}
+          onClose={() => setPlaylistTarget(null)}
+        />
       )}
     </div>
   );

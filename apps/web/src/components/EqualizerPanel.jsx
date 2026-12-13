@@ -8,7 +8,7 @@ function formatGain(val) {
   return `${rounded}`;
 }
 
-export default function EqualizerPanel({ variant = 'inline', onClose }) {
+export default function EqualizerPanel({ variant = 'inline', onClose, bottom = '96px' }) {
   const {
     eqEnabled,
     eqPreset,
@@ -44,7 +44,7 @@ export default function EqualizerPanel({ variant = 'inline', onClose }) {
   const containerStyle = isPopover
     ? {
         position: 'fixed',
-        bottom: '96px',
+        bottom,
         right: '20px',
         width: '360px',
         maxWidth: 'calc(100vw - 32px)',

@@ -16,6 +16,17 @@ import { resolveAssetUrl } from '../config';
 const PlayerContext = createContext(null);
 
 const EQ_STORAGE_KEY = 'smartplay_eq_v1';
+const PLAYER_VIEW_MODE_KEY = 'smartplay_player_view_mode_v1';
+
+export const SLEEP_TIMER_PRESETS = [5, 15, 30, 45, 60];
+
+function loadInitialPlayerViewMode() {
+  try {
+    const saved = localStorage.getItem(PLAYER_VIEW_MODE_KEY);
+    if (saved === 'bar' || saved === 'mini' || saved === 'pill') return saved;
+  } catch {}
+  return 'bar';
+}
 
 export const EQ_BANDS = [
   { id: '60', label: '60Hz', frequency: 60, type: 'lowshelf', Q: 0.7 },
@@ -78,6 +89,14 @@ export function PlayerProvider({ children }) {
   const [isOfflineReady, setIsOfflineReady] = useState(false);
   const [loadingTrack, setLoadingTrack] = useState(false);
   const [analyserNode, setAnalyserNode] = useState(null);
+  const [playerViewMode, setPlayerViewModeState] = useState(() => loadInitialPlayerViewMode());
+
+  // Sleep Timer state
+  const [sleepTimerMode, setSleepTimerMode] = useState('off'); // 'off' | 'duration' | 'end_of_track'
+  const [sleepTimerEndTime, setSleepTimerEndTime] = useState(null);
+  const [sleepTimerMinutes, setSleepTimerMinutes] = useState(0);
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState(0);
+  const [sleepTimerNotice, setSleepTimerNotice] = useState('');
 
   const syncFilterNodes = useCallback((enabled, gains) => {
     const ctx = audioCtxRef.current;
@@ -292,6 +311,85 @@ export function PlayerProvider({ children }) {
     };
   }, [isPlaying, ensureAudioAnalyser]);
 
+  // Persist floating mini/bar/pill view mode preference
+  const setPlayerViewMode = useCallback((mode) => {
+    const nextMode = mode === 'mini' || mode === 'pill' ? mode : 'bar';
+    setPlayerViewModeState(nextMode);
+    try {
+      localStorage.setItem(PLAYER_VIEW_MODE_KEY, nextMode);
+    } catch {}
+  }, []);
+
+  // Sleep timer actions and countdown loop
+  const startSleepTimer = useCallback((minutes) => {
+    const mins = Math.max(1, Math.min(240, Math.round(Number(minutes) || 0)));
+    if (!mins) return;
+    const endAt = Date.now() + mins * 60 * 1000;
+    setSleepTimerMode('duration');
+    setSleepTimerMinutes(mins);
+    setSleepTimerEndTime(endAt);
+    setSleepTimerRemainingSec(mins * 60);
+    setSleepTimerNotice('');
+  }, []);
+
+  const extendSleepTimer = useCallback((extraMinutes = 5) => {
+    const addMins = Math.max(1, Math.min(120, Math.round(Number(extraMinutes) || 5)));
+    if (sleepTimerMode === 'duration' && sleepTimerEndTime) {
+      const nextEnd = sleepTimerEndTime + addMins * 60 * 1000;
+      setSleepTimerEndTime(nextEnd);
+      setSleepTimerMinutes((prev) => prev + addMins);
+      setSleepTimerRemainingSec(Math.max(0, Math.ceil((nextEnd - Date.now()) / 1000)));
+      setSleepTimerNotice('');
+    } else {
+      startSleepTimer(addMins);
+    }
+  }, [sleepTimerMode, sleepTimerEndTime, startSleepTimer]);
+
+  const startSleepAfterTrack = useCallback(() => {
+    setSleepTimerMode('end_of_track');
+    setSleepTimerEndTime(null);
+    setSleepTimerMinutes(0);
+    setSleepTimerRemainingSec(0);
+    setSleepTimerNotice('');
+  }, []);
+
+  const cancelSleepTimer = useCallback(() => {
+    setSleepTimerMode('off');
+    setSleepTimerEndTime(null);
+    setSleepTimerMinutes(0);
+    setSleepTimerRemainingSec(0);
+  }, []);
+
+  const clearSleepTimerNotice = useCallback(() => {
+    setSleepTimerNotice('');
+  }, []);
+
+  useEffect(() => {
+    if (sleepTimerMode !== 'duration' || !sleepTimerEndTime) {
+      return undefined;
+    }
+
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((sleepTimerEndTime - Date.now()) / 1000));
+      setSleepTimerRemainingSec(remaining);
+      if (remaining <= 0) {
+        if (audioRef.current && !audioRef.current.paused) {
+          audioRef.current.pause();
+        }
+        setIsPlaying(false);
+        setSleepTimerMode('off');
+        setSleepTimerEndTime(null);
+        setSleepTimerMinutes(0);
+        setSleepTimerRemainingSec(0);
+        setSleepTimerNotice('Sleep timer ended — playback paused.');
+      }
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 1000);
+    return () => window.clearInterval(interval);
+  }, [sleepTimerMode, sleepTimerEndTime]);
+
   // Clean up object URL and AudioContext on provider unmount
   useEffect(() => {
     return () => {
@@ -349,6 +447,21 @@ export function PlayerProvider({ children }) {
   const nextTrack = useCallback((autoTriggered = false) => {
     if (!queue.length) return;
 
+    if (autoTriggered && sleepTimerMode === 'end_of_track') {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setSleepTimerMode('off');
+      setSleepTimerEndTime(null);
+      setSleepTimerMinutes(0);
+      setSleepTimerRemainingSec(0);
+      setSleepTimerNotice('Sleep timer stopped playback at end of track.');
+      return;
+    }
+
     if (autoTriggered && repeatMode === 'one' && audioRef.current) {
       audioRef.current.currentTime = 0;
       audioRef.current.play().then(() => {
@@ -382,7 +495,7 @@ export function PlayerProvider({ children }) {
 
     loadedTrackIdRef.current = null;
     setCurrentTrack(queue[nextIdx]);
-  }, [queue, currentIndex, isShuffle, repeatMode]);
+  }, [queue, currentIndex, isShuffle, repeatMode, sleepTimerMode]);
 
   const prevTrack = useCallback(() => {
     if (!queue.length) return;
@@ -456,6 +569,11 @@ export function PlayerProvider({ children }) {
     setCurrentTime(0);
     setDuration(0);
     setCurrentTrack(null);
+    setSleepTimerMode('off');
+    setSleepTimerEndTime(null);
+    setSleepTimerMinutes(0);
+    setSleepTimerRemainingSec(0);
+    setSleepTimerNotice('');
   }, []);
 
   // Media Session API for background playback, lock-screen controls & hardware media keys
@@ -580,6 +698,18 @@ export function PlayerProvider({ children }) {
         toggleShuffle,
         cycleRepeat,
         closePlayer,
+        playerViewMode,
+        setPlayerViewMode,
+        sleepTimerMode,
+        sleepTimerMinutes,
+        sleepTimerRemainingSec,
+        sleepTimerNotice,
+        sleepTimerPresets: SLEEP_TIMER_PRESETS,
+        startSleepTimer,
+        extendSleepTimer,
+        startSleepAfterTrack,
+        cancelSleepTimer,
+        clearSleepTimerNotice,
         refreshOfflineFlag: async (id) => {
           const ids = await getOfflineSongIds();
           if (currentTrack?._id === id) setIsOfflineReady(ids.has(id));
@@ -595,6 +725,7 @@ export function PlayerProvider({ children }) {
         playsInline
         onPlay={() => {
           setIsPlaying(true);
+          setSleepTimerNotice('');
           ensureAudioAnalyser();
         }}
         onPause={() => setIsPlaying(false)}

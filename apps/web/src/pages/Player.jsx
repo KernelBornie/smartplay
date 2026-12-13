@@ -6,6 +6,9 @@ import { getCachedCatalog, getLocalSongs, downloadSongFile } from '../services/o
 import { resolveAssetUrl } from '../config';
 import AudioVisualizer from '../components/AudioVisualizer';
 import EqualizerPanel from '../components/EqualizerPanel';
+import LiveLyricsPanel from '../components/LiveLyricsPanel';
+import SleepTimerPanel from '../components/SleepTimerPanel';
+import AddToPlaylistModal from '../components/AddToPlaylistModal';
 
 export default function Player() {
   const { id } = useParams();
@@ -21,6 +24,7 @@ export default function Player() {
     seek
   } = usePlayer();
   const [song, setSong] = useState(null);
+  const [playlistTarget, setPlaylistTarget] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -93,17 +97,37 @@ export default function Player() {
         </button>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', alignItems: 'center' }}>
+      <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           onClick={() => activeSong && downloadSongFile(activeSong)}
           style={{ padding: '10px 18px', background: '#3498db', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 'bold' }}
         >
           ⬇ Download
         </button>
+        {activeSong && (
+          <button
+            type="button"
+            onClick={() => setPlaylistTarget(activeSong)}
+            style={{ padding: '10px 16px', background: '#222', color: '#fff', border: '1px solid #333', borderRadius: '8px', fontWeight: 'bold' }}
+          >
+            ＋ Add to Playlist
+          </button>
+        )}
         <Link to="/library" style={{ color: '#1db954' }}>← Back to Library</Link>
       </div>
 
+      <LiveLyricsPanel variant="inline" />
+
+      <SleepTimerPanel variant="inline" />
+
       <EqualizerPanel variant="inline" />
+
+      {playlistTarget && (
+        <AddToPlaylistModal
+          song={playlistTarget}
+          onClose={() => setPlaylistTarget(null)}
+        />
+      )}
     </div>
   );
 }

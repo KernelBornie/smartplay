@@ -365,6 +365,7 @@ const appSettings = {
 };
 
 const subscriptionTransactions = [];
+const playlists = [];
 
 function recordSubscriptionTransaction(tx = {}) {
   if (tx.stripeSessionId && subscriptionTransactions.some((t) => t.stripeSessionId === tx.stripeSessionId)) {
@@ -453,6 +454,11 @@ function loadPersistedStore() {
       subscriptionTransactions.push(...data.subscriptionTransactions.slice(0, 500));
     }
 
+    if (Array.isArray(data.playlists)) {
+      playlists.length = 0;
+      playlists.push(...data.playlists.slice(0, 500));
+    }
+
     if (data.appSettings && typeof data.appSettings === 'object') {
       Object.assign(appSettings, data.appSettings);
     }
@@ -474,6 +480,7 @@ function saveStore() {
       streamLogs: streamLogs.slice(-500),
       activityLogs: activityLogs.slice(0, 250),
       subscriptionTransactions: subscriptionTransactions.slice(0, 500),
+      playlists: playlists.slice(0, 500),
       appSettings,
       savedAt: new Date().toISOString()
     };
@@ -696,6 +703,7 @@ module.exports = {
   recordActivityLog,
   subscriptionTransactions,
   recordSubscriptionTransaction,
+  playlists,
   saveStore,
   findSongById,
   getDemoAudioBuffer,

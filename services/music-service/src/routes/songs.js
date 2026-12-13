@@ -640,6 +640,140 @@ router.get('/my-submissions', async (req, res, next) => {
   }
 });
 
+// GET /songs/playlists — get authenticated user's synced custom playlists
+router.get('/playlists', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to view synced playlists');
+    const userId = String(req.user.id || req.user._id || '');
+    const emailLower = (req.user.email || '').toLowerCase();
+
+    const userPlaylists = (mockStore.playlists || [])
+      .filter((pl) => String(pl.userId || '') === userId || (emailLower && String(pl.userEmail || '').toLowerCase() === emailLower))
+      .slice()
+      .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
+
+    res.json({ success: true, data: userPlaylists, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /songs/playlists — create or upsert a custom playlist for authenticated user
+router.post('/playlists', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to save playlists');
+    const { id, name, description = '', songs = [] } = req.body || {};
+    const trimmedName = String(name || '').trim();
+    if (!trimmedName) throw AppError.badRequest('Playlist name is required');
+
+    const userId = String(req.user.id || req.user._id || '');
+    const userEmail = (req.user.email || '').toLowerCase();
+    const playlistId = id ? String(id) : `pl_${mockStore.genId()}`;
+    const now = new Date().toISOString();
+
+    const existingIdx = mockStore.playlists.findIndex(
+      (pl) => pl.id === playlistId && (String(pl.userId || '') === userId || (userEmail && String(pl.userEmail || '').toLowerCase() === userEmail))
+    );
+
+    const sanitizedSongs = Array.isArray(songs)
+      ? songs.filter((s) => s && s._id).map((s) => ({
+          _id: String(s._id),
+          title: s.title || 'Untitled Track',
+          artistName: s.artistName || 'Unknown Artist',
+          genre: s.genre || 'other',
+          album: s.album || '',
+          coverImage: s.coverImage || '',
+          isLocal: Boolean(s.isLocal),
+          duration: Number(s.duration || 0)
+        }))
+      : [];
+
+    if (existingIdx !== -1) {
+      mockStore.playlists[existingIdx] = {
+        ...mockStore.playlists[existingIdx],
+        name: trimmedName,
+        description: String(description || '').trim(),
+        songs: sanitizedSongs,
+        updatedAt: now
+      };
+      mockStore.saveStore();
+      return res.json({ success: true, data: mockStore.playlists[existingIdx], requestId: req.requestId });
+    }
+
+    const created = {
+      id: playlistId,
+      userId,
+      userEmail,
+      name: trimmedName,
+      description: String(description || '').trim(),
+      songs: sanitizedSongs,
+      createdAt: now,
+      updatedAt: now
+    };
+    mockStore.playlists.unshift(created);
+    mockStore.saveStore();
+    res.status(201).json({ success: true, data: created, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /songs/playlists/:playlistId — update playlist metadata or track list
+router.put('/playlists/:playlistId', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to update playlists');
+    const userId = String(req.user.id || req.user._id || '');
+    const userEmail = (req.user.email || '').toLowerCase();
+    const playlist = (mockStore.playlists || []).find((pl) => pl.id === req.params.playlistId);
+
+    if (!playlist) throw AppError.notFound('Playlist not found');
+    const owns = String(playlist.userId || '') === userId || (userEmail && String(playlist.userEmail || '').toLowerCase() === userEmail);
+    if (!owns && req.user.role !== 'admin') throw AppError.forbidden('You can only edit your own playlists');
+
+    const { name, description, songs } = req.body || {};
+    if (typeof name === 'string' && name.trim()) playlist.name = name.trim();
+    if (typeof description === 'string') playlist.description = description.trim();
+    if (Array.isArray(songs)) {
+      playlist.songs = songs.filter((s) => s && s._id).map((s) => ({
+        _id: String(s._id),
+        title: s.title || 'Untitled Track',
+        artistName: s.artistName || 'Unknown Artist',
+        genre: s.genre || 'other',
+        album: s.album || '',
+        coverImage: s.coverImage || '',
+        isLocal: Boolean(s.isLocal),
+        duration: Number(s.duration || 0)
+      }));
+    }
+    playlist.updatedAt = new Date().toISOString();
+    mockStore.saveStore();
+    res.json({ success: true, data: playlist, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /songs/playlists/:playlistId — delete custom playlist
+router.delete('/playlists/:playlistId', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to delete playlists');
+    const userId = String(req.user.id || req.user._id || '');
+    const userEmail = (req.user.email || '').toLowerCase();
+    const idx = (mockStore.playlists || []).findIndex((pl) => pl.id === req.params.playlistId);
+
+    if (idx === -1) throw AppError.notFound('Playlist not found');
+    const playlist = mockStore.playlists[idx];
+    const owns = String(playlist.userId || '') === userId || (userEmail && String(playlist.userEmail || '').toLowerCase() === userEmail);
+    if (!owns && req.user.role !== 'admin') throw AppError.forbidden('You can only delete your own playlists');
+
+    mockStore.playlists.splice(idx, 1);
+    mockStore.saveStore();
+    res.json({ success: true, message: 'Playlist deleted', requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /songs/:id
 router.get('/:id', async (req, res, next) => {
   try {

@@ -13,7 +13,11 @@ export default function AddToPlaylistModal({ song, onClose }) {
 
   useEffect(() => {
     setPlaylists(getPlaylists());
-    if (!song) return undefined;
+    const syncPlaylists = () => setPlaylists(getPlaylists());
+    window.addEventListener('smartplay:playlists-updated', syncPlaylists);
+    if (!song) {
+      return () => window.removeEventListener('smartplay:playlists-updated', syncPlaylists);
+    }
     const autoCloseTimer = window.setTimeout(() => {
       onClose();
     }, 60000);
@@ -22,6 +26,7 @@ export default function AddToPlaylistModal({ song, onClose }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      window.removeEventListener('smartplay:playlists-updated', syncPlaylists);
       window.clearTimeout(autoCloseTimer);
       window.removeEventListener('keydown', onKeyDown);
     };
