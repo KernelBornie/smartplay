@@ -130,7 +130,7 @@ export function AuthProvider({ children }) {
     return u;
   }, []);
 
-  const updateSessionUser = useCallback((nextUser) => {
+  const updateSessionUser = useCallback((nextUser, nextToken = null) => {
     if (!nextUser) return;
     const merged = {
       id: nextUser.id || nextUser._id || user?.id,
@@ -140,7 +140,8 @@ export function AuthProvider({ children }) {
       isOwner: nextUser.isOwner ?? user?.isOwner,
       profilePicture: nextUser.profilePicture ?? user?.profilePicture
     };
-    saveStoredSession(null, merged);
+    saveStoredSession(nextToken, merged);
+    if (nextToken) setToken(nextToken);
     setUser(merged);
   }, [user]);
 

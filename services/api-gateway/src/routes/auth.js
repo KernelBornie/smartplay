@@ -282,6 +282,67 @@ router.post('/profile/picture', upload.single('picture'), async (req, res, next)
   }
 });
 
+router.post('/become-artist', async (req, res, next) => {
+  try {
+    const token = req.headers.authorization?.replace('Bearer ', '');
+    if (!token) return res.status(401).json({ success: false, message: 'Unauthorized' });
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'dev-secret');
+
+    if (!isDBConnected()) {
+      const user = mockStore.users.find(
+        (u) => u._id === decoded.id || (decoded.email && u.email.toLowerCase() === decoded.email.toLowerCase())
+      );
+      if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+      if (user.role === 'listener') {
+        user.role = 'artist';
+        mockStore.recordActivityLog({
+          action: 'artist_activated',
+          category: 'users',
+          targetType: 'user',
+          targetId: user._id,
+          targetTitle: user.username,
+          actor: { id: user._id, email: user.email, username: user.username },
+          details: `${user.username} activated Artist Portal`
+        });
+        mockStore.saveStore();
+      }
+      const nextToken = jwt.sign(
+        { id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner },
+        process.env.JWT_SECRET || 'dev-secret',
+        { expiresIn: '7d' }
+      );
+      return res.json({
+        success: true,
+        data: {
+          token: nextToken,
+          user: { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner }
+        }
+      });
+    }
+
+    const user = await User.findById(decoded.id);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    if (user.role === 'listener') {
+      user.role = 'artist';
+      await user.save();
+    }
+    const nextToken = jwt.sign(
+      { id: user._id, email: user.email, role: user.role, isOwner: !!user.isOwner },
+      process.env.JWT_SECRET || 'dev-secret',
+      { expiresIn: '7d' }
+    );
+    res.json({
+      success: true,
+      data: {
+        token: nextToken,
+        user: { id: user._id, username: user.username, email: user.email, role: user.role, isOwner: !!user.isOwner }
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/plans', async (req, res, next) => {
   try {
     if (!isDBConnected()) {

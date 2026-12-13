@@ -54,6 +54,109 @@ function canAccessSong(song, reqUser) {
   return false;
 }
 
+function isSongOwner(song, reqUser) {
+  if (!song || !reqUser) return false;
+  if (reqUser.role === 'admin') return true;
+  const userId = String(reqUser.id || reqUser._id || '');
+  const songArtistId = String(song.artist?._id || song.artist || '');
+  if (userId && songArtistId && userId === songArtistId) return true;
+  if (reqUser.email && song.artistEmail && reqUser.email.toLowerCase() === song.artistEmail.toLowerCase()) return true;
+  if (reqUser.email && song.artist?.email && reqUser.email.toLowerCase() === song.artist.email.toLowerCase()) return true;
+  return false;
+}
+
+function buildListeningStatsPayload(logs = [], songsById = new Map()) {
+  const streamLogs = logs
+    .filter((l) => (l.type || 'stream') === 'stream')
+    .slice()
+    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+  const genreCounts = new Map();
+  const trackCounts = new Map();
+  const artistCounts = new Map();
+  let totalListeningSeconds = 0;
+
+  const history = [];
+
+  for (const log of streamLogs) {
+    const rawSong = log.song && typeof log.song === 'object' && log.song._id
+      ? log.song
+      : songsById.get(String(log.song || log.songId || '')) || null;
+    const songId = String(rawSong?._id || log.song || log.songId || '');
+    const title = rawSong?.title || log.title || 'Unknown Track';
+    const artistName = rawSong?.artistName || log.artistName || 'Unknown Artist';
+    const genre = String(rawSong?.genre || log.genre || 'other').toLowerCase();
+    const coverImage = rawSong?.coverImage || log.coverImage || '';
+    const duration = Number(log.duration || rawSong?.duration || 180);
+    const playedAt = log.createdAt || new Date().toISOString();
+
+    totalListeningSeconds += duration;
+    genreCounts.set(genre, (genreCounts.get(genre) || 0) + 1);
+    artistCounts.set(artistName, (artistCounts.get(artistName) || 0) + 1);
+
+    if (songId) {
+      const prev = trackCounts.get(songId) || {
+        _id: songId,
+        title,
+        artistName,
+        genre,
+        coverImage,
+        album: rawSong?.album || '',
+        playCount: 0,
+        lastPlayedAt: playedAt
+      };
+      prev.playCount += 1;
+      if (new Date(playedAt) > new Date(prev.lastPlayedAt)) {
+        prev.lastPlayedAt = playedAt;
+      }
+      trackCounts.set(songId, prev);
+    }
+
+    if (history.length < 50) {
+      history.push({
+        _id: String(log._id || `${songId}_${playedAt}`),
+        songId,
+        title,
+        artistName,
+        genre,
+        coverImage,
+        album: rawSong?.album || '',
+        duration,
+        playedAt,
+        song: rawSong || { _id: songId, title, artistName, genre, coverImage }
+      });
+    }
+  }
+
+  const totalPlays = streamLogs.length;
+  const favoriteGenres = Array.from(genreCounts.entries())
+    .map(([genre, plays]) => ({
+      genre,
+      plays,
+      percentage: totalPlays > 0 ? Math.round((plays / totalPlays) * 100) : 0
+    }))
+    .sort((a, b) => b.plays - a.plays);
+
+  const topTracks = Array.from(trackCounts.values())
+    .sort((a, b) => (b.playCount - a.playCount) || (new Date(b.lastPlayedAt) - new Date(a.lastPlayedAt)))
+    .slice(0, 10);
+
+  const topArtists = Array.from(artistCounts.entries())
+    .map(([artistName, plays]) => ({ artistName, plays }))
+    .sort((a, b) => b.plays - a.plays)
+    .slice(0, 6);
+
+  return {
+    totalPlays,
+    uniqueTracks: trackCounts.size,
+    totalListeningSeconds,
+    favoriteGenres,
+    topTracks,
+    topArtists,
+    history
+  };
+}
+
 router.use(authMiddleware);
 
 // GET /songs/trending
@@ -368,6 +471,175 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// GET /songs/history/me — user listening history & genre/play statistics
+router.get('/history/me', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to view listening history');
+    const userId = String(req.user.id || req.user._id || '');
+
+    if (!isDBConnected()) {
+      const songsById = new Map(mockStore.songs.map((s) => [String(s._id), s]));
+      const userLogs = mockStore.streamLogs.filter((l) => String(l.user || '') === userId && (l.type || 'stream') === 'stream');
+      return res.json({
+        success: true,
+        data: buildListeningStatsPayload(userLogs, songsById),
+        requestId: req.requestId
+      });
+    }
+
+    const userLogs = await StreamLog.find({ user: req.user.id, type: 'stream' })
+      .sort({ createdAt: -1 })
+      .limit(500)
+      .populate('song')
+      .lean();
+    res.json({
+      success: true,
+      data: buildListeningStatsPayload(userLogs),
+      requestId: req.requestId
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /songs/history/record — log cached/offline-resolved play event for authenticated user
+router.post('/history/record', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to record history');
+    const { songId, title, artistName, genre, duration } = req.body || {};
+    if (!songId) throw AppError.badRequest('songId is required');
+
+    if (!isDBConnected()) {
+      const song = mockStore.findSongById(songId);
+      const settings = await getSettings();
+      const streamRate = Number(settings?.streamRate ?? 0.004);
+      if (song) {
+        song.plays = (song.plays || 0) + 1;
+        song.revenue = Number(((song.revenue || 0) + streamRate).toFixed(4));
+        const artist = mockStore.users.find((u) => u._id === song.artist);
+        if (artist) {
+          artist.totalStreams = (artist.totalStreams || 0) + 1;
+          artist.totalEarnings = Number(((artist.totalEarnings || 0) + streamRate).toFixed(4));
+        }
+      }
+      mockStore.streamLogs.push({
+        _id: mockStore.genId(),
+        user: req.user.id,
+        song: song ? song._id : String(songId),
+        artist: song?.artist || null,
+        title: song?.title || title || 'Offline Track',
+        artistName: song?.artistName || artistName || 'Unknown Artist',
+        genre: song?.genre || genre || 'other',
+        duration: Number(duration || song?.duration || 180),
+        type: 'stream',
+        revenue: song ? streamRate : 0,
+        ip: req.ip,
+        createdAt: new Date()
+      });
+      mockStore.saveStore();
+      return res.status(201).json({ success: true, requestId: req.requestId });
+    }
+
+    const isObjId = /^[a-f\d]{24}$/i.test(String(songId));
+    const song = isObjId ? await Song.findById(songId) : null;
+    const settings = await getSettings();
+    const streamRate = Number(settings?.streamRate ?? 0.004);
+    if (song) {
+      song.plays += 1;
+      song.revenue += streamRate;
+      await song.save();
+      await User.findByIdAndUpdate(song.artist, { $inc: { totalStreams: 1, totalEarnings: streamRate } }).catch(() => {});
+      await StreamLog.create({
+        user: req.user.id,
+        song: song._id,
+        artist: song.artist,
+        type: 'stream',
+        duration: Number(duration || song.duration || 180),
+        revenue: streamRate,
+        ip: req.ip
+      });
+    }
+    res.status(201).json({ success: true, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /songs/history/me — clear user's listening history logs
+router.delete('/history/me', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to clear listening history');
+    const userId = String(req.user.id || req.user._id || '');
+
+    if (!isDBConnected()) {
+      for (let i = mockStore.streamLogs.length - 1; i >= 0; i -= 1) {
+        if (String(mockStore.streamLogs[i].user || '') === userId && (mockStore.streamLogs[i].type || 'stream') === 'stream') {
+          mockStore.streamLogs.splice(i, 1);
+        }
+      }
+      mockStore.saveStore();
+      return res.json({ success: true, requestId: req.requestId });
+    }
+
+    await StreamLog.deleteMany({ user: req.user.id, type: 'stream' });
+    res.json({ success: true, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /songs/my-submissions — artist's own uploaded tracks & approval status summary
+router.get('/my-submissions', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Please login to view your submissions');
+    const userId = String(req.user.id || req.user._id || '');
+    const emailLower = (req.user.email || '').toLowerCase();
+
+    if (!isDBConnected()) {
+      const dbUser = mockStore.users.find(
+        (u) => String(u._id) === userId || (emailLower && (u.email || '').toLowerCase() === emailLower)
+      );
+      const mySongs = mockStore.songs
+        .filter((s) => {
+          if (userId && String(s.artist || '') === userId) return true;
+          if (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower) return true;
+          if (dbUser?.username && s.artistName && s.artistName.toLowerCase() === dbUser.username.toLowerCase()) return true;
+          return false;
+        })
+        .slice()
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+      const stats = {
+        totalTracks: mySongs.length,
+        approvedCount: mySongs.filter((s) => s.status === 'approved').length,
+        pendingCount: mySongs.filter((s) => s.status === 'pending').length,
+        rejectedCount: mySongs.filter((s) => s.status === 'rejected').length,
+        totalPlays: mySongs.reduce((sum, s) => sum + (s.plays || 0), 0),
+        totalDownloads: mySongs.reduce((sum, s) => sum + (s.downloads || 0), 0),
+        totalEarnings: Number((dbUser?.totalEarnings ?? mySongs.reduce((sum, s) => sum + (s.revenue || 0), 0)).toFixed(2))
+      };
+
+      return res.json({ success: true, data: { songs: mySongs, stats }, requestId: req.requestId });
+    }
+
+    const mySongs = await Song.find({ artist: req.user.id }).sort({ createdAt: -1 }).lean();
+    const dbUser = await User.findById(req.user.id).select('totalEarnings').lean();
+    const stats = {
+      totalTracks: mySongs.length,
+      approvedCount: mySongs.filter((s) => s.status === 'approved').length,
+      pendingCount: mySongs.filter((s) => s.status === 'pending').length,
+      rejectedCount: mySongs.filter((s) => s.status === 'rejected').length,
+      totalPlays: mySongs.reduce((sum, s) => sum + (s.plays || 0), 0),
+      totalDownloads: mySongs.reduce((sum, s) => sum + (s.downloads || 0), 0),
+      totalEarnings: Number((dbUser?.totalEarnings ?? mySongs.reduce((sum, s) => sum + (s.revenue || 0), 0)).toFixed(2))
+    };
+
+    res.json({ success: true, data: { songs: mySongs, stats }, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /songs/:id
 router.get('/:id', async (req, res, next) => {
   try {
@@ -384,6 +656,89 @@ router.get('/:id', async (req, res, next) => {
       throw AppError.notFound('Song not found');
     }
     res.json({ success: true, data: song, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /songs/:id — artist updates metadata or resubmits a rejected track for admin approval
+router.put('/:id', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Login required');
+    const { title, genre, album, resubmit } = req.body || {};
+
+    if (!isDBConnected()) {
+      const song = mockStore.findSongById(req.params.id);
+      if (!song) throw AppError.notFound('Song not found');
+      if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only edit your own tracks');
+
+      if (typeof title === 'string' && title.trim()) song.title = title.trim();
+      if (typeof genre === 'string' && genre.trim()) song.genre = genre.trim();
+      if (typeof album === 'string') song.album = album.trim();
+      if (resubmit) {
+        const settings = await getSettings();
+        song.status = settings.autoApproveSongs ? 'approved' : 'pending';
+        mockStore.recordActivityLog({
+          action: 'song_resubmitted',
+          category: 'songs',
+          targetType: 'song',
+          targetId: song._id,
+          targetTitle: song.title,
+          actor: req.user,
+          details: `${song.artistName || 'Artist'} resubmitted "${song.title}" for admin approval`
+        });
+      }
+      mockStore.saveStore();
+      return res.json({ success: true, data: song, requestId: req.requestId });
+    }
+
+    const song = await Song.findById(req.params.id).populate('artist', 'email');
+    if (!song) throw AppError.notFound('Song not found');
+    if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only edit your own tracks');
+
+    if (typeof title === 'string' && title.trim()) song.title = title.trim();
+    if (typeof genre === 'string' && genre.trim()) song.genre = genre.trim();
+    if (typeof album === 'string') song.album = album.trim();
+    if (resubmit) {
+      const settings = await getSettings();
+      song.status = settings.autoApproveSongs ? 'approved' : 'pending';
+    }
+    await song.save();
+    res.json({ success: true, data: song, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /songs/:id — artist withdraws their pending/rejected submission (or admin deletes)
+router.delete('/:id', async (req, res, next) => {
+  try {
+    if (!req.user) throw AppError.unauthorized('Login required');
+
+    if (!isDBConnected()) {
+      const idx = mockStore.songs.findIndex((s) => s._id === req.params.id);
+      if (idx === -1) throw AppError.notFound('Song not found');
+      const song = mockStore.songs[idx];
+      if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only remove your own tracks');
+      mockStore.songs.splice(idx, 1);
+      mockStore.recordActivityLog({
+        action: 'song_withdrawn',
+        category: 'songs',
+        targetType: 'song',
+        targetId: song._id,
+        targetTitle: song.title,
+        actor: req.user,
+        details: `${song.artistName || 'Artist'} withdrew "${song.title}"`
+      });
+      mockStore.saveStore();
+      return res.json({ success: true, message: 'Track removed', requestId: req.requestId });
+    }
+
+    const song = await Song.findById(req.params.id).populate('artist', 'email');
+    if (!song) throw AppError.notFound('Song not found');
+    if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only remove your own tracks');
+    await song.deleteOne();
+    res.json({ success: true, message: 'Track removed', requestId: req.requestId });
   } catch (err) {
     next(err);
   }

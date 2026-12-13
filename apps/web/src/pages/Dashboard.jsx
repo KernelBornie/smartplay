@@ -20,6 +20,7 @@ import {
   getSyncQueue
 } from '../services/offlineEngine';
 import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview, SubscriptionsRevenuePanel } from '../components/AdminPanels';
+import ListeningStatsPanel from '../components/ListeningStatsPanel';
 
 export default function Dashboard() {
   const { user, isOfflineSession } = useAuth();
@@ -30,7 +31,8 @@ export default function Dashboard() {
   const [activityLogs, setActivityLogs] = useState([]);
   const [appSettings, setAppSettings] = useState(null);
   const [subscriptionSummary, setSubscriptionSummary] = useState(null);
-  const [adminSection, setAdminSection] = useState('songs'); // 'songs' | 'subscriptions' | 'activity' | 'users' | 'settings'
+  const [adminSection, setAdminSection] = useState('songs'); // 'songs' | 'subscriptions' | 'activity' | 'users' | 'settings' | 'listening'
+  const [artistTab, setArtistTab] = useState('overview'); // 'overview' | 'listening'
   const [statusFilter, setStatusFilter] = useState('pending'); // 'all' | 'pending' | 'approved' | 'rejected'
   const [songSearch, setSongSearch] = useState('');
   const [selectedSongIds, setSelectedSongIds] = useState([]);
@@ -570,32 +572,80 @@ export default function Dashboard() {
 
           {role === 'listener' && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '15px', marginBottom: '20px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '15px', marginBottom: '20px' }}>
                 <motion.div whileHover={{ scale: 1.02 }} style={{ background: '#111', padding: '20px', borderRadius: '10px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '24px', color: '#1db954' }}>{data.plan?.name || 'Free'}</div>
+                  <div style={{ fontSize: '24px', color: '#1db954' }}>{data.plan?.displayName || data.plan?.name || 'Free'}</div>
                   <div style={{ color: '#888' }}>Current Plan</div>
                 </motion.div>
                 <motion.div whileHover={{ scale: 1.02 }} style={{ background: '#111', padding: '20px', borderRadius: '10px', textAlign: 'center' }}>
                   <div style={{ fontSize: '24px', color: '#3498db' }}>{data.recentStreams?.length || 0}</div>
-                  <div style={{ color: '#888' }}>Recent Plays</div>
+                  <div style={{ color: '#888' }}>Recent Server Plays</div>
                 </motion.div>
               </div>
-              <h4>Recent Activity</h4>
-              {data.recentStreams?.map((stream, i) => (
-                <motion.div key={stream._id} initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}
-                  style={{ padding: '10px', background: '#111', borderRadius: '6px', marginBottom: '5px', display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  {stream.song?.coverImage && (
-                    <img src={resolveAssetUrl(stream.song.coverImage)} alt="" style={{ width: '36px', height: '36px', borderRadius: '4px', objectFit: 'cover' }} />
-                  )}
-                  <div>{stream.song?.title} - {new Date(stream.createdAt).toLocaleDateString()}</div>
-                </motion.div>
-              ))}
-              <Link to="/profile" style={{ color: '#1db954', display: 'block', marginTop: '15px' }}>Manage Profile</Link>
+              <ListeningStatsPanel />
+              <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '20px' }}>
+                <Link to="/profile" style={{ color: '#1db954' }}>Manage Profile</Link>
+                <Link to="/artist" style={{ color: '#1db954' }}>Open Artist Portal →</Link>
+              </div>
             </motion.div>
           )}
 
           {role === 'artist' && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}>
+                <button
+                  type="button"
+                  onClick={() => setArtistTab('overview')}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '20px',
+                    border: artistTab === 'overview' ? '1px solid #1db954' : '1px solid #333',
+                    background: artistTab === 'overview' ? '#1db954' : '#181818',
+                    color: artistTab === 'overview' ? '#000' : '#fff',
+                    fontWeight: 'bold',
+                    fontSize: '13px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  🎵 Artist Overview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArtistTab('listening')}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '20px',
+                    border: artistTab === 'listening' ? '1px solid #1db954' : '1px solid #333',
+                    background: artistTab === 'listening' ? '#1db954' : '#181818',
+                    color: artistTab === 'listening' ? '#000' : '#fff',
+                    fontWeight: 'bold',
+                    fontSize: '13px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  🎧 Listening History &amp; Stats
+                </button>
+                <Link
+                  to="/artist"
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '20px',
+                    border: '1px solid #1db95455',
+                    background: '#1db95422',
+                    color: '#1db954',
+                    fontWeight: 'bold',
+                    fontSize: '13px',
+                    textDecoration: 'none'
+                  }}
+                >
+                  Open Artist Portal →
+                </Link>
+              </div>
+
+              {artistTab === 'listening' ? (
+                <ListeningStatsPanel />
+              ) : (
+                <>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '15px', marginBottom: '20px' }}>
                 {[
                   { label: 'Total Plays', value: data.totalPlays, color: '#1db954' },
@@ -736,9 +786,12 @@ export default function Dashboard() {
                 );
               })}
               <div style={{ display: 'flex', gap: '16px', marginTop: '15px' }}>
-                <Link to="/upload" style={{ color: '#1db954' }}>Upload New Song</Link>
+                <Link to="/artist" style={{ color: '#1db954', fontWeight: 'bold' }}>Open Artist Portal</Link>
+                <Link to="/upload" style={{ color: '#1db954' }}>Quick Upload</Link>
                 <Link to="/profile" style={{ color: '#1db954' }}>Edit Profile</Link>
               </div>
+                </>
+              )}
             </motion.div>
           )}
 
@@ -831,6 +884,7 @@ export default function Dashboard() {
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '18px' }}>
                 {[
                   { id: 'songs', label: `🎵 Songs & Approvals (${allSongs.length})` },
+                  { id: 'listening', label: '🎧 My Listening' },
                   { id: 'subscriptions', label: `💳 Subscriptions (${subscriptionSummary?.activeSubscribers ?? data.stats?.activeSubscribers ?? 0})` },
                   { id: 'activity', label: `📜 Activity Log (${activityLogs.length})` },
                   { id: 'users', label: `👥 Users (${allUsers.length})` },
@@ -1256,6 +1310,12 @@ export default function Dashboard() {
                     onSave={handleSaveSettings}
                     saving={savingSettings}
                   />
+                </div>
+              )}
+
+              {adminSection === 'listening' && (
+                <div style={{ marginBottom: '20px' }}>
+                  <ListeningStatsPanel />
                 </div>
               )}
 

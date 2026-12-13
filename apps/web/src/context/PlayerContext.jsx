@@ -5,7 +5,12 @@ import {
   getCachedCatalog,
   synthesizeFallbackWavBlob
 } from '../services/offlineStore';
-import { recordOfflineStreamOrDownload } from '../services/offlineEngine';
+import {
+  recordOfflineStreamOrDownload,
+  getStoredUser
+} from '../services/offlineEngine';
+import api from '../services/api';
+import { recordTrackPlay } from '../services/listeningHistory';
 import { resolveAssetUrl } from '../config';
 
 const PlayerContext = createContext(null);
@@ -240,7 +245,14 @@ export function PlayerProvider({ children }) {
         audioRef.current
           .play()
           .then(() => {
-            if (!cancelled) setIsPlaying(true);
+            if (!cancelled) {
+              setIsPlaying(true);
+              recordTrackPlay(currentTrack, {
+                user: getStoredUser(),
+                fromObjectUrl: resolved.isObjectUrl,
+                apiClient: api
+              });
+            }
           })
           .catch(() => {
             if (!cancelled) setIsPlaying(false);
@@ -339,7 +351,16 @@ export function PlayerProvider({ children }) {
 
     if (autoTriggered && repeatMode === 'one' && audioRef.current) {
       audioRef.current.currentTime = 0;
-      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      audioRef.current.play().then(() => {
+        setIsPlaying(true);
+        if (currentTrack) {
+          recordTrackPlay(currentTrack, {
+            user: getStoredUser(),
+            fromObjectUrl: audioRef.current?.src?.startsWith('blob:'),
+            apiClient: api
+          });
+        }
+      }).catch(() => {});
       return;
     }
 

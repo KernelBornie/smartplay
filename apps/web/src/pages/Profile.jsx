@@ -4,6 +4,7 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { resolveAssetUrl } from '../config';
 import { ProfilePictureDialog } from '../components/AdminPanels';
+import ListeningStatsPanel from '../components/ListeningStatsPanel';
 
 export default function Profile() {
   const { user, updateSessionUser } = useAuth();
@@ -262,6 +263,9 @@ export default function Profile() {
           </div>
         </div>
       )}
+      <div style={{ marginTop: '32px' }}>
+        <ListeningStatsPanel />
+      </div>
     </div>
   );
 }

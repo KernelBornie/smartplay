@@ -617,11 +617,9 @@ export async function resolvePlayableUrl(song) {
 
   // Online: stream directly and cache in background for future offline playback
   let streamUrl = `${BASE_URL}/api/music/songs/stream/${song._id}`;
-  if (song.status === 'pending') {
-    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
-    if (token && !token.startsWith('offline.')) {
-      streamUrl += `?token=${encodeURIComponent(token)}`;
-    }
+  const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+  if (token && !token.startsWith('offline.')) {
+    streamUrl += `?token=${encodeURIComponent(token)}`;
   }
   fetchAndCacheSongOffline(song).catch(() => {});
   return { url: streamUrl, isObjectUrl: false, offlineReady: false };

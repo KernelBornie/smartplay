@@ -17,6 +17,8 @@ import Dashboard from './pages/Dashboard';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import Pricing from './pages/Pricing';
+import ArtistPortal from './pages/ArtistPortal';
+import ListeningStatsPanel from './components/ListeningStatsPanel';
 import Player from './components/Player';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAComponents';
 
@@ -150,6 +152,8 @@ export default function App() {
             return (
               <>
                 <Link to="/dashboard">Dashboard</Link>
+                <Link to="/history">History</Link>
+                <Link to="/artist" style={{ color: '#1db954', fontWeight: '600' }}>Artist Portal</Link>
                 {user.role === 'admin' && <Link to="/admin" style={{ color: '#f39c12', fontWeight: 'bold' }}>Admin</Link>}
                 <Link to="/profile">Profile</Link>
                 <Link to="/upload">Upload</Link>
@@ -201,6 +205,8 @@ export default function App() {
           <Route path="/pricing" element={<Pricing />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/dashboard" element={user ? <Dashboard /> : <Navigate to="/login" />} />
+          <Route path="/history" element={<div style={{ maxWidth: '1040px', margin: '0 auto', color: '#fff' }}><ListeningStatsPanel /></div>} />
+          <Route path="/artist" element={user ? <ArtistPortal /> : <Navigate to="/login" />} />
           <Route path="/profile" element={user ? <Profile /> : <Navigate to="/login" />} />
           <Route path="/upload" element={user ? <Upload /> : <Navigate to="/login" />} />
           <Route path="/player/:id" element={<PlayerPage />} />
