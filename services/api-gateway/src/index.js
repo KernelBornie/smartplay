@@ -25,11 +25,17 @@ app.use(helmet({
   contentSecurityPolicy: false
 }));
 
+const {
+  extractRequestTombstones,
+  runWithRequestTombstones
+} = require('../../../database/tombstoneStore');
+
 // ═══════════════ CORS ═══════════════
 app.use(cors({
   origin: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id', 'x-correlation-id', 'stripe-signature'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id', 'x-correlation-id', 'stripe-signature', 'x-smartplay-tombstones'],
+  exposedHeaders: ['x-smartplay-tombstones'],
   credentials: true
 }));
 
@@ -54,8 +60,14 @@ const authLimiter = rateLimit({
   message: { success: false, error: { message: 'Too many auth attempts', code: 'AUTH_RATE_LIMIT' } }
 });
 
-// ═══════════════ REQUEST ID + LOGGING ═══════════════
+// ═══════════════ REQUEST ID + TOMBSTONES + LOGGING ═══════════════
 app.use(requestId);
+
+app.use((req, res, next) => {
+  const signedDeletedIds = extractRequestTombstones(req);
+  req.signedDeletedIds = signedDeletedIds;
+  runWithRequestTombstones(signedDeletedIds, next);
+});
 
 app.use((req, res, next) => {
   const start = Date.now();
@@ -126,18 +138,19 @@ app.get('/api/analytics/streams', (req, res) => {
 
 app.get('/api/analytics/top-songs', (req, res) => {
   const mockStore = require('../../../database/mockStore');
-  const top = mockStore.songs.slice().sort((a, b) => b.plays - a.plays).slice(0, 10);
+  const top = mockStore.getSongs().slice().sort((a, b) => b.plays - a.plays).slice(0, 10);
   res.json({ success: true, data: isDBConnected() ? [] : top, requestId: req.requestId });
 });
 
 app.get('/api/analytics/summary', (req, res) => {
   const mockStore = require('../../../database/mockStore');
+  const activeSongs = mockStore.getSongs();
   res.json({
     success: true,
     data: {
-      totalStreams: isDBConnected() ? 0 : mockStore.songs.reduce((a, s) => a + s.plays, 0),
+      totalStreams: isDBConnected() ? 0 : activeSongs.reduce((a, s) => a + s.plays, 0),
       totalUsers: isDBConnected() ? 0 : mockStore.users.length,
-      totalSongs: isDBConnected() ? 0 : mockStore.songs.length
+      totalSongs: isDBConnected() ? 0 : activeSongs.length
     },
     requestId: req.requestId
   });

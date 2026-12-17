@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
+const { getRequestTombstoneSet } = require('./tombstoneStore');
 
 function genId() {
   return crypto.randomBytes(12).toString('hex');
@@ -408,7 +409,23 @@ function getSongIdVariants(id) {
 }
 
 function isSongDeleted(id) {
-  return getSongIdVariants(id).some((variant) => deletedSongIdSet.has(variant));
+  const reqSet = getRequestTombstoneSet();
+  return getSongIdVariants(id).some(
+    (variant) => deletedSongIdSet.has(variant) || Boolean(reqSet && reqSet.has(variant))
+  );
+}
+
+function getSongs() {
+  return songs.filter((s) => s && !isSongDeleted(s._id));
+}
+
+function getAllDeletedSongIds() {
+  const merged = new Set(deletedSongIds);
+  const reqSet = getRequestTombstoneSet();
+  if (reqSet) {
+    reqSet.forEach((id) => merged.add(id));
+  }
+  return Array.from(merged);
 }
 
 function resolveDeletableUploadPath(urlPath) {
@@ -636,14 +653,18 @@ function recordSubscriptionTransaction(tx = {}) {
   return entry;
 }
 
+const BUNDLED_STORE_FILE = path.resolve(__dirname, '.smartplay-store.json');
 const STORE_FILE = process.env.VERCEL
   ? '/tmp/smartplay-store.json'
-  : path.resolve(__dirname, '.smartplay-store.json');
+  : BUNDLED_STORE_FILE;
 
 function loadPersistedStore() {
   try {
-    if (!fs.existsSync(STORE_FILE)) return;
-    const raw = fs.readFileSync(STORE_FILE, 'utf8');
+    const sourceFile = fs.existsSync(STORE_FILE)
+      ? STORE_FILE
+      : (process.env.VERCEL && fs.existsSync(BUNDLED_STORE_FILE) ? BUNDLED_STORE_FILE : '');
+    if (!sourceFile) return;
+    const raw = fs.readFileSync(sourceFile, 'utf8');
     if (!raw) return;
     const data = JSON.parse(raw);
 
@@ -979,6 +1000,8 @@ module.exports = {
   playlists,
   liveStreams,
   deletedSongIds,
+  getSongs,
+  getAllDeletedSongIds,
   isSongDeleted,
   addDeletedSongIds,
   deleteSongsPermanently,

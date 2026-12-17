@@ -1,7 +1,9 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const { isDBConnected } = require('@smartplay/shared');
 const Song = require('../../../../database/models/Song');
+const AppSetting = require('../../../../database/models/AppSetting');
 const mockStore = require('../../../../database/mockStore');
 
 const DEFAULT_CATEGORIES = [
@@ -20,12 +22,21 @@ router.get('/', async (req, res, next) => {
     let episodes = [];
 
     if (!isDBConnected()) {
-      episodes = mockStore.songs
+      episodes = mockStore.getSongs()
         .filter((s) => s.status === 'approved' && s.mediaType === 'podcast')
         .slice()
         .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     } else {
-      episodes = await Song.find({ status: 'approved', mediaType: 'podcast' })
+      const settings = await AppSetting.findOne({ key: 'global' }).select('deletedSongIds').lean().catch(() => null);
+      const deletedObjIds = Array.from(new Set([
+        ...(Array.isArray(settings?.deletedSongIds) ? settings.deletedSongIds.map(String) : []),
+        ...(Array.isArray(req?.signedDeletedIds) ? req.signedDeletedIds.map(String) : [])
+      ]))
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+        .map((id) => new mongoose.Types.ObjectId(id));
+      const query = { status: 'approved', mediaType: 'podcast' };
+      if (deletedObjIds.length > 0) query._id = { $nin: deletedObjIds };
+      episodes = await Song.find(query)
         .populate('artist', 'username')
         .sort({ createdAt: -1 })
         .lean();

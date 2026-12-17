@@ -9,8 +9,24 @@ const CATALOG_KEY = 'smartplay_catalog_cache_v1';
 const CATALOG_INITIALIZED_KEY = 'smartplay_catalog_initialized_v1';
 const LOCAL_SONGS_KEY = 'smartplay_local_songs_v1';
 const DELETED_SONGS_KEY = 'smartplay_deleted_song_ids_v1';
+const TOMBSTONE_TOKEN_KEY = 'smartplay_tombstone_token_v1';
 
-function expandSongIdVariants(id) {
+export function getStoredTombstoneToken() {
+  try {
+    return localStorage.getItem(TOMBSTONE_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveTombstoneToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return;
+  try {
+    localStorage.setItem(TOMBSTONE_TOKEN_KEY, token.trim());
+  } catch {}
+}
+
+export function expandSongIdVariants(id) {
   const str = String(id || '').trim();
   if (!str) return [];
   const out = [str];

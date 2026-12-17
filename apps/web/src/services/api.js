@@ -5,24 +5,38 @@ import {
   clearStoredSession,
   handleOfflineRequest,
   hydrateFromOnlineResponse,
-  flushSyncQueue
+  flushSyncQueue,
+  getStoredTombstoneToken,
+  saveTombstoneToken
 } from './offlineEngine';
 
 const api = axios.create({
   baseURL: BASE_URL,
-  timeout: 5000
+  timeout: 25000,
+  withCredentials: true
 });
 
 api.interceptors.request.use((config) => {
   const token = getStoredToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
 
+  const tombstoneToken = getStoredTombstoneToken();
+  if (tombstoneToken) {
+    config.headers['x-smartplay-tombstones'] = tombstoneToken;
+  }
+
   const url = config.url || '';
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  const bodySongId = String(config.data?.songId || '');
+  const isLocalIdTarget =
+    url.startsWith('/admin/songs/off_') ||
+    url.startsWith('/admin/songs/local_') ||
+    url.startsWith('/api/music/songs/off_') ||
+    url.startsWith('/api/music/songs/local_');
   const isLocalSongAction =
     ((url.includes('/admin/approve-song') || url.includes('/admin/reject-song')) &&
-      String(config.data?.songId || '').startsWith('off_')) ||
-    (url.startsWith('/admin/songs/off_') &&
+      (bodySongId.startsWith('off_') || bodySongId.startsWith('local_'))) ||
+    (isLocalIdTarget &&
       (config.method?.toLowerCase() === 'delete' || config.method?.toLowerCase() === 'put'));
 
   if ((isOffline || isLocalSongAction) && !config._isSyncFlush && !config._skipOfflineFallback) {
@@ -33,22 +47,29 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => {
-    hydrateFromOnlineResponse(response?.config?.url, response?.config?.method, response?.data);
+    const resToken = response?.headers?.['x-smartplay-tombstones'] || response?.data?.deletedTombstoneToken;
+    if (resToken) saveTombstoneToken(resToken);
+    hydrateFromOnlineResponse(response?.config?.url, response?.config?.method, response?.data, response?.headers);
     return response;
   },
   async (error) => {
     const status = error?.response?.status;
     const reqUrl = error?.config?.url || '';
+    const reqMethod = String(error?.config?.method || 'GET').toLowerCase();
     const isAuthAttempt = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
+    const isDeleteMutation =
+      reqMethod === 'delete' || reqUrl.includes('/admin/delete-songs');
     const token = getStoredToken();
     const skipOffline = Boolean(error?.config?._isSyncFlush || error?.config?._skipOfflineFallback);
-
-    // Network unreachable, timeout, 5xx server/proxy error, or offline token on non-auth routes -> serve from local offline engine
-    if (
+    const shouldAllowOfflineFallback =
       !skipOffline &&
       error?.config &&
-      (!error?.response || status >= 500 || (status === 401 && !isAuthAttempt && token?.startsWith('offline.')))
-    ) {
+      (!error?.response ||
+        (status >= 500 && !(isDeleteMutation && status === 500)) ||
+        (status === 401 && !isAuthAttempt && token?.startsWith('offline.')));
+
+    // Network unreachable, timeout, gateway error, or offline token on non-auth routes -> serve from local offline engine
+    if (shouldAllowOfflineFallback) {
       if (status === 401 && token?.startsWith('offline.') && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('smartplay:offline-session-detected'));
       }

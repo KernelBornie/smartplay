@@ -18,7 +18,7 @@ import {
   getStoredToken,
   isOfflineSessionToken,
   getSyncQueue,
-  purgeDeletedSongsLocally
+  purgeDeletedSongsLocallyAndIDB
 } from '../services/offlineEngine';
 import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview, SubscriptionsRevenuePanel } from '../components/AdminPanels';
 import ListeningStatsPanel from '../components/ListeningStatsPanel';
@@ -307,8 +307,12 @@ export default function Dashboard() {
         await api.post('/admin/reject-song', { songId });
         setActionNotice('Song rejected.');
       } else if (action === 'delete') {
-        await api.delete(`/admin/songs/${songId}`);
-        purgeDeletedSongsLocally([songId]);
+        const delRes = await api.delete(`/admin/songs/${songId}`);
+        await purgeDeletedSongsLocallyAndIDB([songId], {
+          recordTombstone: true,
+          clearQueuedServerDeletes: !delRes?.data?._offlineFallback
+        });
+        setAllSongs((prev) => prev.filter((s) => String(s._id) !== String(songId)));
         setSelectedSongIds((prev) => prev.filter((id) => String(id) !== String(songId)));
         setActionNotice('Song deleted permanently.');
       }
@@ -355,22 +359,29 @@ export default function Dashboard() {
     setBusyId(bulkState);
     setActionNotice('');
     try {
-      const serverIds = targetIds.filter((id) => !String(id).startsWith('off_'));
-      const offIds = targetIds.filter((id) => String(id).startsWith('off_'));
+      const isLocalId = (id) => String(id).startsWith('off_') || String(id).startsWith('local_');
+      const serverIds = targetIds.filter((id) => !isLocalId(id));
+      const offIds = targetIds.filter((id) => isLocalId(id));
       const endpoint =
         action === 'approve'
           ? '/admin/approve-songs'
           : action === 'reject'
             ? '/admin/reject-songs'
             : '/admin/delete-songs';
+      let bulkRes = null;
       if (serverIds.length > 0) {
-        await api.post(endpoint, { songIds: serverIds });
+        bulkRes = await api.post(endpoint, { songIds: serverIds });
       }
       if (offIds.length > 0) {
         await handleOfflineRequest({ method: 'post', url: endpoint, data: { songIds: offIds } });
       }
       if (action === 'delete') {
-        purgeDeletedSongsLocally(targetIds);
+        await purgeDeletedSongsLocallyAndIDB(targetIds, {
+          recordTombstone: true,
+          clearQueuedServerDeletes: serverIds.length === 0 || Boolean(bulkRes && !bulkRes?.data?._offlineFallback)
+        });
+        const targetSet = new Set(targetIds.map(String));
+        setAllSongs((prev) => prev.filter((s) => s && !targetSet.has(String(s._id || ''))));
       }
       setSelectedSongIds([]);
       setActionNotice(

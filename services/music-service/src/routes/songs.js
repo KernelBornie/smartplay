@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
+const mongoose = require('mongoose');
 const { AppError, logger, isDBConnected } = require('@smartplay/shared');
 const upload = require('../middleware/upload');
 const Song = require('../../../../database/models/Song');
@@ -10,7 +11,27 @@ const User = require('../../../../database/models/User');
 const ActivityLog = require('../../../../database/models/ActivityLog');
 const AppSetting = require('../../../../database/models/AppSetting');
 const mockStore = require('../../../../database/mockStore');
+const { attachTombstoneCookie } = require('../../../../database/tombstoneStore');
 const jwt = require('jsonwebtoken');
+
+function isValidObjectId(id) {
+  return mongoose.Types.ObjectId.isValid(String(id || ''));
+}
+
+async function getDeletedSongFilterInDB(req) {
+  const settings = await AppSetting.findOne({ key: 'global' }).select('deletedSongIds').lean().catch(() => null);
+  const combined = Array.from(
+    new Set([
+      ...(Array.isArray(settings?.deletedSongIds) ? settings.deletedSongIds.map(String) : []),
+      ...(Array.isArray(req?.signedDeletedIds) ? req.signedDeletedIds.map(String) : [])
+    ].filter(Boolean))
+  );
+  const deletedSet = new Set(combined);
+  const deletedObjectIds = combined
+    .filter((id) => isValidObjectId(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+  return { deletedStrings: combined, deletedSet, deletedObjectIds };
+}
 
 async function getSettings() {
   if (!isDBConnected()) return mockStore.appSettings;
@@ -243,14 +264,16 @@ router.get('/trending', async (req, res, next) => {
     const limit = parseInt(req.query.limit, 10) || 10;
     const includePodcasts = req.query.includePodcasts === '1';
     if (!isDBConnected()) {
-      const songs = mockStore.songs
+      const songs = mockStore.getSongs()
         .filter(s => s.status === 'approved' && (includePodcasts || s.mediaType !== 'podcast'))
         .slice()
         .sort((a, b) => (b.plays - a.plays) || (new Date(b.createdAt) - new Date(a.createdAt)))
         .slice(0, limit);
       return res.json({ success: true, data: songs });
     }
+    const { deletedObjectIds } = await getDeletedSongFilterInDB(req);
     const query = includePodcasts ? { status: 'approved' } : { status: 'approved', mediaType: { $ne: 'podcast' } };
+    if (deletedObjectIds.length > 0) query._id = { $nin: deletedObjectIds };
     const songs = await Song.find(query)
       .sort({ plays: -1, createdAt: -1 })
       .limit(limit);
@@ -267,7 +290,7 @@ router.get('/search', async (req, res, next) => {
     if (!q) return res.json({ success: true, data: [] });
     const regex = new RegExp(q, 'i');
     if (!isDBConnected()) {
-      const songs = mockStore.songs
+      const songs = mockStore.getSongs()
         .filter(s => {
           if (s.status !== 'approved') return false;
           if (mediaType && mediaType !== 'all' && (s.mediaType || 'audio') !== mediaType) return false;
@@ -276,6 +299,7 @@ router.get('/search', async (req, res, next) => {
         .slice(0, 20);
       return res.json({ success: true, data: songs });
     }
+    const { deletedObjectIds } = await getDeletedSongFilterInDB(req);
     const query = {
       status: 'approved',
       $or: [
@@ -285,6 +309,7 @@ router.get('/search', async (req, res, next) => {
         { showName: regex }
       ]
     };
+    if (deletedObjectIds.length > 0) query._id = { $nin: deletedObjectIds };
     if (mediaType && mediaType !== 'all') query.mediaType = mediaType;
     const songs = await Song.find(query).limit(20);
     res.json({ success: true, data: songs });
@@ -298,14 +323,16 @@ router.get('/charts', async (req, res, next) => {
   try {
     const includePodcasts = req.query.includePodcasts === '1';
     if (!isDBConnected()) {
-      const songs = mockStore.songs
+      const songs = mockStore.getSongs()
         .filter(s => s.status === 'approved' && (includePodcasts || s.mediaType !== 'podcast'))
         .slice()
         .sort((a, b) => b.plays - a.plays)
         .slice(0, 50);
       return res.json({ success: true, data: songs });
     }
+    const { deletedObjectIds } = await getDeletedSongFilterInDB(req);
     const query = includePodcasts ? { status: 'approved' } : { status: 'approved', mediaType: { $ne: 'podcast' } };
+    if (deletedObjectIds.length > 0) query._id = { $nin: deletedObjectIds };
     const songs = await Song.find(query)
       .sort({ plays: -1 })
       .limit(50);
@@ -323,6 +350,10 @@ router.get('/stream/:id', async (req, res, next) => {
       song = mockStore.findSongById(req.params.id);
       if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     } else {
+      const { deletedSet } = await getDeletedSongFilterInDB(req);
+      if (!isValidObjectId(req.params.id) || deletedSet.has(String(req.params.id))) {
+        throw AppError.notFound('Song not found');
+      }
       song = await Song.findById(req.params.id).populate('artist', 'email');
       if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     }
@@ -445,6 +476,10 @@ router.get('/download/:id', async (req, res, next) => {
       song = mockStore.findSongById(req.params.id);
       if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     } else {
+      const { deletedSet } = await getDeletedSongFilterInDB(req);
+      if (!isValidObjectId(req.params.id) || deletedSet.has(String(req.params.id))) {
+        throw AppError.notFound('Song not found');
+      }
       song = await Song.findById(req.params.id).populate('artist', 'email');
       if (!canAccessSong(song, req.user)) throw AppError.notFound('Song not found');
     }
@@ -527,7 +562,7 @@ router.get('/', async (req, res, next) => {
     const l = parseInt(limit, 10) || 50;
 
     if (!isDBConnected()) {
-      let filtered = mockStore.songs.filter(s => s.status === 'approved');
+      let filtered = mockStore.getSongs().filter(s => s.status === 'approved');
       if (mediaType && mediaType !== 'all') {
         filtered = filtered.filter(s => (s.mediaType || 'audio') === mediaType);
       } else if (!mediaType) {
@@ -548,7 +583,9 @@ router.get('/', async (req, res, next) => {
       });
     }
 
+    const { deletedObjectIds } = await getDeletedSongFilterInDB(req);
     const query = { status: 'approved' };
+    if (deletedObjectIds.length > 0) query._id = { $nin: deletedObjectIds };
     if (mediaType && mediaType !== 'all') {
       query.mediaType = mediaType;
     } else if (!mediaType) {
@@ -578,16 +615,21 @@ router.get('/deleted-ids', async (req, res, next) => {
   try {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     if (!isDBConnected()) {
+      const deletedIds = mockStore.getAllDeletedSongIds();
+      const deletedTombstoneToken = attachTombstoneCookie(req, res, deletedIds);
       return res.json({
         success: true,
-        data: [...(mockStore.deletedSongIds || [])],
+        data: deletedIds,
+        deletedTombstoneToken,
         requestId: req.requestId
       });
     }
-    const settings = await AppSetting.findOne({ key: 'global' }).select('deletedSongIds').lean();
+    const { deletedStrings } = await getDeletedSongFilterInDB(req);
+    const deletedTombstoneToken = attachTombstoneCookie(req, res, deletedStrings);
     res.json({
       success: true,
-      data: Array.isArray(settings?.deletedSongIds) ? settings.deletedSongIds : [],
+      data: deletedStrings,
+      deletedTombstoneToken,
       requestId: req.requestId
     });
   } catch (err) {
@@ -602,7 +644,7 @@ router.get('/history/me', async (req, res, next) => {
     const userId = String(req.user.id || req.user._id || '');
 
     if (!isDBConnected()) {
-      const songsById = new Map(mockStore.songs.map((s) => [String(s._id), s]));
+      const songsById = new Map(mockStore.getSongs().map((s) => [String(s._id), s]));
       const userLogs = mockStore.streamLogs.filter((l) => String(l.user || '') === userId && (l.type || 'stream') === 'stream');
       return res.json({
         success: true,
@@ -723,7 +765,7 @@ router.get('/my-submissions', async (req, res, next) => {
       const dbUser = mockStore.users.find(
         (u) => String(u._id) === userId || (emailLower && (u.email || '').toLowerCase() === emailLower)
       );
-      const mySongs = mockStore.songs
+      const mySongs = mockStore.getSongs()
         .filter((s) => {
           if (userId && String(s.artist || '') === userId) return true;
           if (emailLower && s.artistEmail && s.artistEmail.toLowerCase() === emailLower) return true;
@@ -746,7 +788,10 @@ router.get('/my-submissions', async (req, res, next) => {
       return res.json({ success: true, data: { songs: mySongs, stats }, requestId: req.requestId });
     }
 
-    const mySongs = await Song.find({ artist: req.user.id }).sort({ createdAt: -1 }).lean();
+    const { deletedObjectIds } = await getDeletedSongFilterInDB(req);
+    const subQuery = { artist: req.user.id };
+    if (deletedObjectIds.length > 0) subQuery._id = { $nin: deletedObjectIds };
+    const mySongs = await Song.find(subQuery).sort({ createdAt: -1 }).lean();
     const dbUser = await User.findById(req.user.id).select('totalEarnings').lean();
     const stats = {
       totalTracks: mySongs.length,
@@ -932,6 +977,10 @@ router.get('/:id', async (req, res, next) => {
       return res.json({ success: true, data: song, requestId: req.requestId });
     }
 
+    const { deletedSet } = await getDeletedSongFilterInDB(req);
+    if (!isValidObjectId(req.params.id) || deletedSet.has(String(req.params.id))) {
+      throw AppError.notFound('Song not found');
+    }
     const song = await Song.findById(req.params.id).populate('artist', 'username email');
     if (!canAccessSong(song, req.user)) {
       throw AppError.notFound('Song not found');
@@ -978,6 +1027,7 @@ router.put('/:id', async (req, res, next) => {
       return res.json({ success: true, data: song, requestId: req.requestId });
     }
 
+    if (!isValidObjectId(req.params.id)) throw AppError.notFound('Song not found');
     const song = await Song.findById(req.params.id).populate('artist', 'email');
     if (!song) throw AppError.notFound('Song not found');
     if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only edit your own tracks');
@@ -1009,9 +1059,23 @@ router.delete('/:id', async (req, res, next) => {
 
     if (!isDBConnected()) {
       const song = mockStore.songs.find((s) => String(s._id) === songId);
-      if (!song) throw AppError.notFound('Song not found');
+      if (!song) {
+        if (req.user.role === 'admin') {
+          mockStore.deleteSongsPermanently([songId]);
+          const deletedTombstoneToken = attachTombstoneCookie(req, res, [
+            ...mockStore.getAllDeletedSongIds(),
+            songId
+          ]);
+          return res.json({ success: true, message: 'Track removed', deletedIds: [songId], deletedTombstoneToken, requestId: req.requestId });
+        }
+        throw AppError.notFound('Song not found');
+      }
       if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only remove your own tracks');
       mockStore.deleteSongsPermanently([song._id]);
+      const deletedTombstoneToken = attachTombstoneCookie(req, res, [
+        ...mockStore.getAllDeletedSongIds(),
+        String(song._id)
+      ]);
       mockStore.recordActivityLog({
         action: req.user.role === 'admin' ? 'song_deleted' : 'song_withdrawn',
         category: 'songs',
@@ -1023,13 +1087,27 @@ router.delete('/:id', async (req, res, next) => {
           ? `Deleted track "${song.title}" by ${song.artistName || 'Unknown Artist'}`
           : `${song.artistName || 'Artist'} withdrew "${song.title}"`
       });
-      return res.json({ success: true, message: 'Track removed', deletedIds: [String(song._id)], requestId: req.requestId });
+      return res.json({ success: true, message: 'Track removed', deletedIds: [String(song._id)], deletedTombstoneToken, requestId: req.requestId });
     }
 
-    const song = await Song.findById(songId).populate('artist', 'email');
-    if (!song) throw AppError.notFound('Song not found');
+    const song = isValidObjectId(songId) ? await Song.findById(songId).populate('artist', 'email') : null;
+    if (!song) {
+      if (req.user.role === 'admin') {
+        mockStore.deleteSongsPermanently([songId]);
+        await AppSetting.findOneAndUpdate(
+          { key: 'global' },
+          { $addToSet: { deletedSongIds: songId }, $set: { updatedAt: new Date() } },
+          { upsert: true }
+        ).catch(() => {});
+        const { deletedStrings } = await getDeletedSongFilterInDB(req);
+        const deletedTombstoneToken = attachTombstoneCookie(req, res, [...deletedStrings, songId]);
+        return res.json({ success: true, message: 'Track removed', deletedIds: [songId], deletedTombstoneToken, requestId: req.requestId });
+      }
+      throw AppError.notFound('Song not found');
+    }
     if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only remove your own tracks');
     await song.deleteOne();
+    mockStore.deleteSongsPermanently([String(song._id)]);
     const urls = [song.fileUrl, song.coverImage].filter(Boolean).map(String);
     const stillReferenced = urls.length > 0
       ? await Song.find({ $or: [{ fileUrl: { $in: urls } }, { coverImage: { $in: urls } }] }).select('fileUrl coverImage').lean()
@@ -1040,7 +1118,9 @@ router.delete('/:id', async (req, res, next) => {
       { $addToSet: { deletedSongIds: String(song._id) }, $set: { updatedAt: new Date() } },
       { upsert: true }
     ).catch(() => {});
-    res.json({ success: true, message: 'Track removed', deletedIds: [String(song._id)], requestId: req.requestId });
+    const { deletedStrings } = await getDeletedSongFilterInDB(req);
+    const deletedTombstoneToken = attachTombstoneCookie(req, res, [...deletedStrings, String(song._id)]);
+    res.json({ success: true, message: 'Track removed', deletedIds: [String(song._id)], deletedTombstoneToken, requestId: req.requestId });
   } catch (err) {
     next(err);
   }
