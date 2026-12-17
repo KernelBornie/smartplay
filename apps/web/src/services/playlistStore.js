@@ -1,5 +1,6 @@
 import api from './api';
 import { enqueueSyncAction } from './offlineEngine';
+import { getDeletedSongIdSet } from './offlineStore';
 
 const PLAYLISTS_KEY = 'smartplay_playlists_v1';
 
@@ -65,12 +66,22 @@ function syncDeletePlaylistRemote(id) {
     });
 }
 
+function filterPlaylistSongs(list = [], deletedSet = getDeletedSongIdSet()) {
+  if (!Array.isArray(list)) return [];
+  if (!deletedSet || deletedSet.size === 0) return list;
+  return list.map((pl) => {
+    if (!pl || !Array.isArray(pl.songs)) return pl;
+    const filtered = pl.songs.filter((s) => s && !deletedSet.has(String(s._id || s.songId || '')));
+    return filtered.length === pl.songs.length ? pl : { ...pl, songs: filtered };
+  });
+}
+
 export function getPlaylists() {
   try {
     const raw = localStorage.getItem(PLAYLISTS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) return filterPlaylistSongs(parsed);
     }
   } catch {}
   return [];
@@ -84,11 +95,39 @@ function savePlaylists(list, detail = {}) {
   return list;
 }
 
+export function removeSongsFromAllPlaylists(songIds = [], { syncRemote = false } = {}) {
+  const targetSet = new Set((Array.isArray(songIds) ? songIds : [songIds]).map((id) => String(id || '').trim()).filter(Boolean));
+  if (targetSet.size === 0) return getPlaylists();
+  const deletedSet = new Set([...getDeletedSongIdSet(), ...targetSet]);
+  const list = getPlaylists();
+  let changedAny = false;
+  const modifiedPlaylists = [];
+  const next = list.map((pl) => {
+    if (!pl || !Array.isArray(pl.songs)) return pl;
+    const filtered = pl.songs.filter((s) => s && !deletedSet.has(String(s._id || s.songId || '')));
+    if (filtered.length !== pl.songs.length) {
+      changedAny = true;
+      const updated = { ...pl, songs: filtered, updatedAt: new Date().toISOString() };
+      modifiedPlaylists.push(updated);
+      return updated;
+    }
+    return pl;
+  });
+  if (changedAny) {
+    savePlaylists(next, { action: 'purge-deleted-songs', songIds: Array.from(targetSet) });
+    if (syncRemote) {
+      modifiedPlaylists.forEach((pl) => syncUpsertPlaylistRemote(pl));
+    }
+  }
+  return next;
+}
+
 export async function syncPlaylistsFromServer() {
   if (!hasOnlineAuth()) return getPlaylists();
   try {
     const res = await api.get('/api/music/songs/playlists', { _skipOfflineFallback: true });
-    const remote = Array.isArray(res.data?.data) ? res.data.data : [];
+    const deletedSet = getDeletedSongIdSet();
+    const remote = filterPlaylistSongs(Array.isArray(res.data?.data) ? res.data.data : [], deletedSet);
     const local = getPlaylists();
 
     // Merge remote & local by playlist id keeping the newer updatedAt timestamp
@@ -112,8 +151,11 @@ export async function syncPlaylistsFromServer() {
       }
     }
 
-    const merged = Array.from(mergedMap.values()).sort(
-      (a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0)
+    const merged = filterPlaylistSongs(
+      Array.from(mergedMap.values()).sort(
+        (a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0)
+      ),
+      deletedSet
     );
     savePlaylists(merged, { source: 'sync' });
     return merged;

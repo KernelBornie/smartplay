@@ -1,3 +1,5 @@
+import { getDeletedSongIdSet } from './offlineStore';
+
 const HISTORY_KEY_PREFIX = 'smartplay_listening_history_v1_';
 const MAX_HISTORY_ENTRIES = 500;
 
@@ -14,7 +16,13 @@ export function getLocalListeningHistory(user) {
   try {
     const raw = localStorage.getItem(getStorageKey(user));
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const deletedSet = getDeletedSongIdSet();
+    if (deletedSet.size === 0) return parsed;
+    return parsed.filter((item) => {
+      const sid = String(item?.songId || item?.song?._id || '');
+      return !sid || !deletedSet.has(sid);
+    });
   } catch {
     return [];
   }
@@ -160,14 +168,19 @@ export function computeListeningStats(entries = []) {
 }
 
 export function mergeListeningEntries(localEntries = [], serverHistory = []) {
-  const combined = [...localEntries];
-  const existingTimestamps = localEntries.map((item) => ({
+  const deletedSet = getDeletedSongIdSet();
+  const combined = (localEntries || []).filter((item) => {
+    const sid = String(item?.songId || item?.song?._id || '');
+    return !sid || !deletedSet.has(sid);
+  });
+  const existingTimestamps = combined.map((item) => ({
     songId: String(item.songId || ''),
     ts: new Date(item.playedAt || 0).getTime()
   }));
 
   for (const srv of serverHistory) {
     const songId = String(srv.songId || srv.song?._id || '');
+    if (songId && deletedSet.has(songId)) continue;
     const ts = new Date(srv.playedAt || srv.createdAt || 0).getTime();
     // Dedupe events for the same song within 20 seconds so online play isn't counted twice
     const isDuplicate = existingTimestamps.some(
@@ -208,4 +221,32 @@ export async function clearListeningHistory(user, apiClient = null) {
     }
   }
   notifyHistoryUpdated();
+}
+
+export function purgeDeletedSongsFromListeningHistory(songIds = []) {
+  const targetSet = new Set([
+    ...getDeletedSongIdSet(),
+    ...(Array.isArray(songIds) ? songIds : [songIds]).map((id) => String(id || '').trim()).filter(Boolean)
+  ]);
+  if (targetSet.size === 0) return;
+  try {
+    let changed = false;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(HISTORY_KEY_PREFIX)) continue;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+        if (!Array.isArray(parsed)) continue;
+        const next = parsed.filter((item) => {
+          const sid = String(item?.songId || item?.song?._id || '');
+          return !sid || !targetSet.has(sid);
+        });
+        if (next.length !== parsed.length) {
+          localStorage.setItem(key, JSON.stringify(next));
+          changed = true;
+        }
+      } catch {}
+    }
+    if (changed) notifyHistoryUpdated();
+  } catch {}
 }

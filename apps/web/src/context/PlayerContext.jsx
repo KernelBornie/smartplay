@@ -3,7 +3,9 @@ import {
   resolvePlayableUrl,
   getOfflineSongIds,
   getCachedCatalog,
-  synthesizeFallbackWavBlob
+  getDeletedSongIdSet,
+  isSongDeletedLocally,
+  filterOutDeletedSongs
 } from '../services/offlineStore';
 import {
   recordOfflineStreamOrDownload,
@@ -120,7 +122,7 @@ export function PlayerProvider({ children }) {
   const [gaplessEnabled, setGaplessEnabledState] = useState(initialAudioSettings.gaplessEnabled);
   const [isCrossfading, setIsCrossfading] = useState(false);
 
-  const [queue, setQueue] = useState(() => getCachedCatalog());
+  const [queue, setQueue] = useState(() => filterOutDeletedSongs(getCachedCatalog()));
   const [currentTrack, setCurrentTrack] = useState(null);
   const [audioSrc, setAudioSrc] = useState('');
   const [isPlaying, setIsPlaying] = useState(false);
@@ -145,6 +147,23 @@ export function PlayerProvider({ children }) {
   const [playbackRate, setPlaybackRateState] = useState(1);
   const playbackRateRef = useRef(1);
   const [videoNotice, setVideoNotice] = useState('');
+  const [playerNotice, setPlayerNoticeState] = useState('');
+  const playerNoticeTimerRef = useRef(null);
+
+  // Continuous playback & stall/error recovery refs
+  const failedPassIdsRef = useRef(new Set());
+  const intentToPlayRef = useRef(false);
+  const skipInFlightRef = useRef(false);
+  const lastSkippedIdRef = useRef(null);
+  const stallStateRef = useRef({ trackId: null, lastTime: -1, lastProgressAt: 0 });
+  const queueRef = useRef(queue);
+  const currentTrackRef = useRef(currentTrack);
+  const repeatModeRef = useRef(repeatMode);
+  const isShuffleRef = useRef(isShuffle);
+  queueRef.current = queue;
+  currentTrackRef.current = currentTrack;
+  repeatModeRef.current = repeatMode;
+  isShuffleRef.current = isShuffle;
 
   // Sleep Timer state
   const [sleepTimerMode, setSleepTimerMode] = useState('off'); // 'off' | 'duration' | 'end_of_track'
@@ -157,6 +176,23 @@ export function PlayerProvider({ children }) {
   const isMutedRef = useRef(isMuted);
   volumeRef.current = volume;
   isMutedRef.current = isMuted;
+
+  const setPlayerNotice = useCallback((msg) => {
+    setPlayerNoticeState(msg || '');
+    if (playerNoticeTimerRef.current) {
+      clearTimeout(playerNoticeTimerRef.current);
+      playerNoticeTimerRef.current = null;
+    }
+    if (msg) {
+      playerNoticeTimerRef.current = setTimeout(() => {
+        setPlayerNoticeState('');
+      }, 6000);
+    }
+  }, []);
+
+  const clearPlayerNotice = useCallback(() => {
+    setPlayerNotice('');
+  }, [setPlayerNotice]);
 
   const getDeckEl = useCallback((deck) => (deck === 'A' ? deckARef.current : deckBRef.current), []);
   const getStandbyDeck = useCallback((deck = activeDeckRef.current) => (deck === 'A' ? 'B' : 'A'), []);
@@ -370,6 +406,79 @@ export function PlayerProvider({ children }) {
     return nextIdx;
   }, [queue, currentIndex, isShuffle, repeatMode]);
 
+  const findNextPlayableSong = useCallback((failedSong = null) => {
+    const activeQueue = queueRef.current || [];
+    if (activeQueue.length === 0) return null;
+
+    const failedId = failedSong?._id ? String(failedSong._id) : null;
+    const deletedSet = getDeletedSongIdSet();
+    const excluded = failedPassIdsRef.current;
+
+    const isEligible = (s) => {
+      if (!s || !s._id) return false;
+      const id = String(s._id);
+      if (deletedSet.has(id) || excluded.has(id)) return false;
+      if (failedId && id === failedId) return false;
+      return true;
+    };
+
+    if (isShuffleRef.current) {
+      const candidates = activeQueue.filter(isEligible);
+      if (candidates.length === 0) return null;
+      return candidates[Math.floor(Math.random() * candidates.length)];
+    }
+
+    const startIdx = failedId ? activeQueue.findIndex((s) => String(s?._id || '') === failedId) : -1;
+    const len = activeQueue.length;
+    for (let offset = 1; offset <= len; offset += 1) {
+      const candidate = activeQueue[(startIdx + offset + len) % len];
+      if (isEligible(candidate)) return candidate;
+    }
+    return null;
+  }, []);
+
+  const skipToNextPlayableTrack = useCallback((failedSong, reason = 'failed to play') => {
+    const failedId = failedSong?._id ? String(failedSong._id) : null;
+    if (skipInFlightRef.current && failedId && lastSkippedIdRef.current === failedId) {
+      return;
+    }
+    skipInFlightRef.current = true;
+    lastSkippedIdRef.current = failedId;
+
+    if (failedId) {
+      failedPassIdsRef.current.add(failedId);
+    }
+
+    cancelCrossfadeAnimation();
+    transitionLockRef.current = false;
+    preloadedRef.current = null;
+
+    const nextSong = findNextPlayableSong(failedSong);
+    if (!nextSong) {
+      intentToPlayRef.current = false;
+      clearDeckMedia('A');
+      clearDeckMedia('B');
+      loadedTrackIdRef.current = null;
+      setAudioSrc('');
+      setIsPlaying(false);
+      setLoadingTrack(false);
+      setCurrentTime(0);
+      setDuration(0);
+      if (failedSong?.title) {
+        setPlayerNotice(`Stopped: "${failedSong.title}" ${reason} and no other playable tracks remain in the queue.`);
+      } else {
+        setPlayerNotice('Stopped: no playable tracks remain in the queue.');
+      }
+      return;
+    }
+
+    intentToPlayRef.current = true;
+    loadedTrackIdRef.current = null;
+    setVideoNotice('');
+    setPlayerNotice(`Skipped "${failedSong?.title || 'track'}" (${reason}) — playing "${nextSong.title || 'next track'}"`);
+    setCurrentTrack(nextSong);
+  }, [cancelCrossfadeAnimation, clearDeckMedia, findNextPlayableSong, setPlayerNotice]);
+
   // Preload upcoming track into standby deck for gapless & crossfade transitions
   const preloadNextTrack = useCallback(async () => {
     if (!currentTrack?._id || (!gaplessEnabled && crossfadeSeconds <= 0)) return;
@@ -379,6 +488,7 @@ export function PlayerProvider({ children }) {
     if (nextIdx < 0 || !queue[nextIdx]?._id) return;
     const nextSong = queue[nextIdx];
     if (nextSong._id === currentTrack._id) return;
+    if (isSongDeletedLocally(nextSong._id)) return;
 
     const standbyDeck = getStandbyDeck();
     if (preloadedRef.current?.songId === nextSong._id && preloadedRef.current?.deck === standbyDeck) {
@@ -386,7 +496,7 @@ export function PlayerProvider({ children }) {
     }
 
     const resolved = await resolvePlayableUrl(nextSong);
-    if (!resolved) return;
+    if (!resolved || resolved.deleted) return;
 
     // Only apply if currentTrack hasn't changed while resolving
     if (loadedTrackIdRef.current !== currentTrack._id) {
@@ -512,8 +622,15 @@ export function PlayerProvider({ children }) {
   // Execute smooth crossfade or instantaneous gapless transition onto standby deck
   const executeDeckTransition = useCallback(async (nextSong, { fadeSeconds = 0 } = {}) => {
     if (!nextSong?._id || transitionLockRef.current) return;
+    if (isSongDeletedLocally(nextSong._id)) {
+      setQueue((prev) => prev.filter((s) => String(s?._id || '') !== String(nextSong._id)));
+      skipToNextPlayableTrack(nextSong, 'track was deleted');
+      return;
+    }
+
     transitionLockRef.current = true;
     cancelCrossfadeAnimation();
+    intentToPlayRef.current = true;
 
     const outDeck = activeDeckRef.current;
     const inDeck = getStandbyDeck(outDeck);
@@ -529,8 +646,12 @@ export function PlayerProvider({ children }) {
       resolved = preloadedRef.current;
     } else {
       resolved = await resolvePlayableUrl(nextSong);
-      if (!resolved) {
+      if (!resolved || resolved.deleted) {
         transitionLockRef.current = false;
+        if (resolved?.deleted) {
+          setQueue((prev) => prev.filter((s) => String(s?._id || '') !== String(nextSong._id)));
+        }
+        skipToNextPlayableTrack(nextSong, resolved?.deleted ? 'track was deleted' : 'source unavailable');
         return;
       }
       if (deckObjectUrlsRef.current[inDeck]) {
@@ -546,6 +667,8 @@ export function PlayerProvider({ children }) {
 
     preloadedRef.current = null;
     loadedTrackIdRef.current = nextSong._id;
+    skipInFlightRef.current = false;
+    stallStateRef.current = { trackId: nextSong._id, lastTime: 0, lastProgressAt: Date.now() };
     activeDeckRef.current = inDeck;
     setActiveDeckState(inDeck);
     inEl.playbackRate = playbackRateRef.current;
@@ -572,13 +695,25 @@ export function PlayerProvider({ children }) {
     try {
       await inEl.play();
       setIsPlaying(true);
+      stallStateRef.current.lastProgressAt = Date.now();
       recordTrackPlay(nextSong, {
         user: getStoredUser(),
         fromObjectUrl: resolved.isObjectUrl,
         apiClient: api
       });
-    } catch {
-      setIsPlaying(false);
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (err?.name === 'NotAllowedError' && !inEl.error) {
+        intentToPlayRef.current = false;
+        setIsPlaying(false);
+        transitionLockRef.current = false;
+        return;
+      }
+      cancelCrossfadeAnimation();
+      transitionLockRef.current = false;
+      clearDeckMedia(outDeck);
+      skipToNextPlayableTrack(nextSong, 'playback error');
+      return;
     }
 
     if (fadeMs > 0 && outEl && !outEl.paused) {
@@ -621,13 +756,21 @@ export function PlayerProvider({ children }) {
     getDeckEl,
     getStandbyDeck,
     preloadNextTrack,
-    setDeckLevel
+    revealFsControls,
+    setDeckLevel,
+    skipToNextPlayableTrack
   ]);
 
   // Load and start playing whenever currentTrack changes directly (not via deck transition)
   useEffect(() => {
     let cancelled = false;
     if (!currentTrack?._id) return;
+
+    if (isSongDeletedLocally(currentTrack._id)) {
+      setQueue((prev) => prev.filter((s) => String(s?._id || '') !== String(currentTrack._id)));
+      skipToNextPlayableTrack(currentTrack, 'track was deleted');
+      return;
+    }
 
     if (loadedTrackIdRef.current === currentTrack._id && audioSrc) {
       return;
@@ -636,6 +779,9 @@ export function PlayerProvider({ children }) {
     transitionLockRef.current = false;
     cancelCrossfadeAnimation();
     preloadedRef.current = null;
+    skipInFlightRef.current = false;
+    intentToPlayRef.current = true;
+    stallStateRef.current = { trackId: currentTrack._id, lastTime: 0, lastProgressAt: Date.now() };
 
     (async () => {
       setLoadingTrack(true);
@@ -648,8 +794,13 @@ export function PlayerProvider({ children }) {
       clearDeckMedia(standby);
 
       const resolved = await resolvePlayableUrl(currentTrack);
-      if (cancelled || !resolved) {
+      if (cancelled) return;
+      if (!resolved || resolved.deleted) {
         setLoadingTrack(false);
+        if (resolved?.deleted) {
+          setQueue((prev) => prev.filter((s) => String(s?._id || '') !== String(currentTrack._id)));
+        }
+        skipToNextPlayableTrack(currentTrack, resolved?.deleted ? 'track was deleted' : 'source unavailable');
         return;
       }
 
@@ -670,11 +821,13 @@ export function PlayerProvider({ children }) {
         el.playbackRate = playbackRateRef.current;
         setDeckLevel(deck, 1);
         setDeckLevel(standby, 0);
+        stallStateRef.current = { trackId: currentTrack._id, lastTime: 0, lastProgressAt: Date.now() };
         el.load();
         el.play()
           .then(() => {
             if (!cancelled) {
               setIsPlaying(true);
+              stallStateRef.current.lastProgressAt = Date.now();
               recordTrackPlay(currentTrack, {
                 user: getStoredUser(),
                 fromObjectUrl: resolved.isObjectUrl,
@@ -683,8 +836,15 @@ export function PlayerProvider({ children }) {
               preloadNextTrack();
             }
           })
-          .catch(() => {
-            if (!cancelled) setIsPlaying(false);
+          .catch((err) => {
+            if (cancelled) return;
+            if (err?.name === 'AbortError') return;
+            if (err?.name === 'NotAllowedError' && !el.error) {
+              intentToPlayRef.current = false;
+              setIsPlaying(false);
+              return;
+            }
+            skipToNextPlayableTrack(currentTrack, 'playback failed');
           })
           .finally(() => {
             if (!cancelled) setLoadingTrack(false);
@@ -805,6 +965,7 @@ export function PlayerProvider({ children }) {
         const elB = deckBRef.current;
         if (elA && !elA.paused) elA.pause();
         if (elB && !elB.paused) elB.pause();
+        intentToPlayRef.current = false;
         cancelCrossfadeAnimation();
         setIsPlaying(false);
         setSleepTimerMode('off');
@@ -820,10 +981,45 @@ export function PlayerProvider({ children }) {
     return () => window.clearInterval(interval);
   }, [sleepTimerMode, sleepTimerEndTime, cancelCrossfadeAnimation]);
 
+  // Stall/jam watchdog: automatically advance to next playable track if active playback freezes
+  useEffect(() => {
+    if (!currentTrack?._id) return undefined;
+    const interval = window.setInterval(() => {
+      if (!intentToPlayRef.current || transitionLockRef.current || skipInFlightRef.current) return;
+      const track = currentTrackRef.current;
+      const el = getDeckEl(activeDeckRef.current);
+      if (!track?._id || !el) return;
+
+      if (el.error || el.networkState === 3) {
+        skipToNextPlayableTrack(track, 'media stream error');
+        return;
+      }
+
+      const nowTime = el.currentTime || 0;
+      const st = stallStateRef.current;
+      if (st.trackId !== track._id) {
+        stallStateRef.current = { trackId: track._id, lastTime: nowTime, lastProgressAt: Date.now() };
+        return;
+      }
+
+      if (!el.paused && Math.abs(nowTime - st.lastTime) >= 0.05) {
+        st.lastTime = nowTime;
+        st.lastProgressAt = Date.now();
+        return;
+      }
+
+      if (Date.now() - st.lastProgressAt >= 9000) {
+        skipToNextPlayableTrack(track, 'track stalled');
+      }
+    }, 1500);
+    return () => window.clearInterval(interval);
+  }, [currentTrack?._id, getDeckEl, skipToNextPlayableTrack]);
+
   // Clean up object URLs and AudioContext on provider unmount
   useEffect(() => {
     return () => {
       cancelCrossfadeAnimation();
+      if (playerNoticeTimerRef.current) clearTimeout(playerNoticeTimerRef.current);
       if (deckObjectUrlsRef.current.A) URL.revokeObjectURL(deckObjectUrlsRef.current.A);
       if (deckObjectUrlsRef.current.B) URL.revokeObjectURL(deckObjectUrlsRef.current.B);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
@@ -834,28 +1030,45 @@ export function PlayerProvider({ children }) {
 
   const playTrack = useCallback((song, trackList) => {
     if (!song?._id) return;
+    if (isSongDeletedLocally(song._id)) {
+      setQueue((prev) => prev.filter((s) => String(s?._id || '') !== String(song._id)));
+      setPlayerNotice(`"${song.title || 'Track'}" was deleted and cannot be played.`);
+      return;
+    }
+
     ensureAudioAnalyser();
+    failedPassIdsRef.current.clear();
+    skipInFlightRef.current = false;
 
     if (Array.isArray(trackList) && trackList.length > 0) {
-      setQueue(trackList);
+      setQueue(filterOutDeletedSongs(trackList));
     } else {
       setQueue((prev) => {
-        if (prev.some((s) => s._id === song._id)) return prev;
-        return [song, ...prev];
+        const cleaned = filterOutDeletedSongs(prev);
+        if (cleaned.some((s) => s._id === song._id)) return cleaned;
+        return [song, ...cleaned];
       });
     }
 
     const activeEl = getDeckEl(activeDeckRef.current);
     if (currentTrack?._id === song._id && activeEl) {
       if (activeEl.paused) {
-        activeEl.play().then(() => setIsPlaying(true)).catch(() => {});
+        intentToPlayRef.current = true;
+        stallStateRef.current.lastProgressAt = Date.now();
+        activeEl.play().then(() => setIsPlaying(true)).catch((err) => {
+          if (err?.name !== 'AbortError' && !(err?.name === 'NotAllowedError' && !activeEl.error)) {
+            skipToNextPlayableTrack(song, 'playback error');
+          }
+        });
       } else {
+        intentToPlayRef.current = false;
         activeEl.pause();
         setIsPlaying(false);
       }
       return;
     }
 
+    intentToPlayRef.current = true;
     if ((typeof navigator !== 'undefined' && !navigator.onLine) || String(song._id).startsWith('off_')) {
       recordOfflineStreamOrDownload(song._id, 'stream');
     }
@@ -872,22 +1085,33 @@ export function PlayerProvider({ children }) {
       enterFullscreen();
     }
     setCurrentTrack(song);
-  }, [currentTrack, crossfadeSeconds, ensureAudioAnalyser, executeDeckTransition, getDeckEl, enterFullscreen]);
+  }, [currentTrack, crossfadeSeconds, ensureAudioAnalyser, executeDeckTransition, getDeckEl, enterFullscreen, setPlayerNotice, skipToNextPlayableTrack]);
 
   const togglePlay = useCallback(() => {
     const activeEl = getDeckEl(activeDeckRef.current);
     if (!activeEl || !currentTrack) return;
     ensureAudioAnalyser();
     if (activeEl.paused) {
-      activeEl.play().then(() => setIsPlaying(true)).catch(() => {});
+      intentToPlayRef.current = true;
+      stallStateRef.current.lastProgressAt = Date.now();
+      activeEl.play().then(() => setIsPlaying(true)).catch((err) => {
+        if (err?.name !== 'AbortError' && !(err?.name === 'NotAllowedError' && !activeEl.error)) {
+          skipToNextPlayableTrack(currentTrack, 'playback error');
+        }
+      });
     } else {
+      intentToPlayRef.current = false;
       activeEl.pause();
       setIsPlaying(false);
     }
-  }, [currentTrack, ensureAudioAnalyser, getDeckEl]);
+  }, [currentTrack, ensureAudioAnalyser, getDeckEl, skipToNextPlayableTrack]);
 
   const nextTrack = useCallback((autoTriggered = false) => {
     if (!queue.length) return;
+    if (!autoTriggered) {
+      failedPassIdsRef.current.clear();
+      skipInFlightRef.current = false;
+    }
     const activeEl = getDeckEl(activeDeckRef.current);
 
     if (autoTriggered && sleepTimerMode === 'end_of_track') {
@@ -895,6 +1119,7 @@ export function PlayerProvider({ children }) {
         activeEl.pause();
         activeEl.currentTime = 0;
       }
+      intentToPlayRef.current = false;
       setIsPlaying(false);
       setCurrentTime(0);
       setSleepTimerMode('off');
@@ -906,7 +1131,9 @@ export function PlayerProvider({ children }) {
     }
 
     if (autoTriggered && repeatMode === 'one' && activeEl) {
+      intentToPlayRef.current = true;
       activeEl.currentTime = 0;
+      stallStateRef.current = { trackId: currentTrack?._id || null, lastTime: 0, lastProgressAt: Date.now() };
       activeEl.play().then(() => {
         setIsPlaying(true);
         if (currentTrack) {
@@ -916,17 +1143,23 @@ export function PlayerProvider({ children }) {
             apiClient: api
           });
         }
-      }).catch(() => {});
+      }).catch((err) => {
+        if (err?.name !== 'AbortError') {
+          skipToNextPlayableTrack(currentTrack, 'playback error');
+        }
+      });
       return;
     }
 
     const nextIdx = getUpcomingIndex(autoTriggered);
     if (nextIdx === -1) {
+      intentToPlayRef.current = false;
       setIsPlaying(false);
       return;
     }
 
     const nextSong = queue[nextIdx];
+    intentToPlayRef.current = true;
     if (autoTriggered && (gaplessEnabled || crossfadeSeconds > 0) && !transitionLockRef.current) {
       executeDeckTransition(nextSong, { fadeSeconds: 0 });
       return;
@@ -947,11 +1180,14 @@ export function PlayerProvider({ children }) {
     crossfadeSeconds,
     getUpcomingIndex,
     executeDeckTransition,
-    getDeckEl
+    getDeckEl,
+    skipToNextPlayableTrack
   ]);
 
   const prevTrack = useCallback(() => {
     if (!queue.length) return;
+    failedPassIdsRef.current.clear();
+    skipInFlightRef.current = false;
     const activeEl = getDeckEl(activeDeckRef.current);
 
     if (activeEl && activeEl.currentTime > 3) {
@@ -971,6 +1207,7 @@ export function PlayerProvider({ children }) {
     }
 
     const prevSong = queue[prevIdx];
+    intentToPlayRef.current = true;
     if (activeEl && !activeEl.paused && crossfadeSeconds > 0 && !transitionLockRef.current) {
       executeDeckTransition(prevSong, { fadeSeconds: Math.min(crossfadeSeconds, 2.5) });
       return;
@@ -1082,6 +1319,9 @@ export function PlayerProvider({ children }) {
   }, [videoViewMode, exitFullscreen, togglePlay, seek, toggleMute, getDeckEl, revealFsControls]);
 
   const closePlayer = useCallback(() => {
+    intentToPlayRef.current = false;
+    skipInFlightRef.current = false;
+    failedPassIdsRef.current.clear();
     if (videoViewMode === 'fullscreen') {
       exitFullscreen();
     }
@@ -1105,6 +1345,43 @@ export function PlayerProvider({ children }) {
     setSleepTimerRemainingSec(0);
     setSleepTimerNotice('');
   }, [cancelCrossfadeAnimation, clearDeckMedia, exitFullscreen, videoViewMode]);
+
+  // Listen for permanent song deletions: purge from queue & immediately stop/advance if active
+  useEffect(() => {
+    const handleSongsDeleted = (e) => {
+      const incoming = Array.isArray(e?.detail?.ids) ? e.detail.ids.map(String) : [];
+      const deletedSet = new Set([...getDeletedSongIdSet(), ...incoming]);
+      if (deletedSet.size === 0) return;
+
+      setQueue((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+
+      if (preloadedRef.current?.songId && deletedSet.has(String(preloadedRef.current.songId))) {
+        const standby = getStandbyDeck();
+        preloadedRef.current = null;
+        clearDeckMedia(standby);
+      }
+
+      const active = currentTrackRef.current;
+      if (active?._id && deletedSet.has(String(active._id))) {
+        const wasPlaying = intentToPlayRef.current;
+        clearDeckMedia(activeDeckRef.current);
+        loadedTrackIdRef.current = null;
+        setAudioSrc('');
+        setIsPlaying(false);
+        const nextQueue = (queueRef.current || []).filter((s) => s && !deletedSet.has(String(s._id || '')));
+        queueRef.current = nextQueue;
+        if (wasPlaying && nextQueue.length > 0) {
+          skipToNextPlayableTrack(active, 'track deleted');
+        } else {
+          closePlayer();
+          setPlayerNotice(`"${active.title || 'Track'}" was deleted by an administrator.`);
+        }
+      }
+    };
+
+    window.addEventListener('smartplay:songs-deleted', handleSongsDeleted);
+    return () => window.removeEventListener('smartplay:songs-deleted', handleSongsDeleted);
+  }, [clearDeckMedia, closePlayer, getStandbyDeck, setPlayerNotice, skipToNextPlayableTrack]);
 
   // Media Session API for background playback, lock-screen controls & hardware media keys
   useEffect(() => {
@@ -1135,10 +1412,12 @@ export function PlayerProvider({ children }) {
 
     const handlers = [
       ['play', () => {
+        intentToPlayRef.current = true;
         const el = getDeckEl(activeDeckRef.current);
         if (el) el.play().then(() => setIsPlaying(true)).catch(() => {});
       }],
       ['pause', () => {
+        intentToPlayRef.current = false;
         const el = getDeckEl(activeDeckRef.current);
         if (el) {
           el.pause();
@@ -1201,7 +1480,17 @@ export function PlayerProvider({ children }) {
       if (activeDeckRef.current !== deckId) return;
       setIsPlaying(true);
       setSleepTimerNotice('');
+      stallStateRef.current.lastProgressAt = Date.now();
       ensureAudioAnalyser();
+    },
+    onPlaying: (e) => {
+      if (activeDeckRef.current !== deckId) return;
+      skipInFlightRef.current = false;
+      stallStateRef.current = {
+        trackId: currentTrackRef.current?._id || null,
+        lastTime: e.currentTarget?.currentTime || 0,
+        lastProgressAt: Date.now()
+      };
     },
     onPause: () => {
       if (activeDeckRef.current !== deckId) return;
@@ -1213,6 +1502,15 @@ export function PlayerProvider({ children }) {
       const nowTime = el.currentTime || 0;
       const dur = el.duration || 0;
       setCurrentTime(nowTime);
+
+      if (Math.abs(nowTime - (stallStateRef.current.lastTime || 0)) >= 0.05) {
+        stallStateRef.current.lastTime = nowTime;
+        stallStateRef.current.lastProgressAt = Date.now();
+      }
+      if (nowTime >= 0.5 && !el.paused) {
+        failedPassIdsRef.current.clear();
+        skipInFlightRef.current = false;
+      }
 
       if (
         !transitionLockRef.current &&
@@ -1233,6 +1531,10 @@ export function PlayerProvider({ children }) {
         }
       }
     },
+    onCanPlay: () => {
+      if (activeDeckRef.current !== deckId) return;
+      stallStateRef.current.lastProgressAt = Date.now();
+    },
     onLoadedMetadata: (e) => {
       if (activeDeckRef.current !== deckId) return;
       setDuration(e.currentTarget.duration || 0);
@@ -1246,21 +1548,16 @@ export function PlayerProvider({ children }) {
       nextTrack(true);
     },
     onError: (e) => {
-      if (activeDeckRef.current !== deckId) return;
       const el = e.currentTarget;
-      if (!currentTrack || !el) return;
-      if (el.src.startsWith('blob:')) return;
-      if (currentTrack.mediaType === 'video') {
-        setVideoNotice('Playing audio fallback for this video.');
+      if (activeDeckRef.current !== deckId) {
+        if (preloadedRef.current?.deck === deckId) {
+          preloadedRef.current = null;
+        }
+        return;
       }
-      const wavBlob = synthesizeFallbackWavBlob(currentTrack);
-      const url = URL.createObjectURL(wavBlob);
-      if (deckObjectUrlsRef.current[deckId]) URL.revokeObjectURL(deckObjectUrlsRef.current[deckId]);
-      deckObjectUrlsRef.current[deckId] = url;
-      el.src = url;
-      el.load();
-      el.play().then(() => setIsPlaying(true)).catch(() => {});
-      recordOfflineStreamOrDownload(currentTrack._id, 'stream');
+      // Ignore synthetic errors triggered when clearing src programmatically
+      if (!currentTrackRef.current || !el || !el.getAttribute('src') || !loadedTrackIdRef.current) return;
+      skipToNextPlayableTrack(currentTrackRef.current, 'playback error');
     }
   });
 
@@ -1386,6 +1683,8 @@ export function PlayerProvider({ children }) {
         setVideoFitMode,
         videoNotice,
         clearVideoNotice,
+        playerNotice,
+        clearPlayerNotice,
         sleepTimerMode,
         sleepTimerMinutes,
         sleepTimerRemainingSec,

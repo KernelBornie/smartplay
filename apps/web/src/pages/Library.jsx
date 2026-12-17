@@ -19,7 +19,8 @@ import {
   getLocalSongs,
   importLocalAudioFiles,
   collectFilesFromDirectoryHandle,
-  removeLocalSong
+  removeLocalSong,
+  filterOutDeletedSongs
 } from '../services/offlineStore';
 import { getSyncQueue, retrySyncQueue } from '../services/offlineEngine';
 
@@ -65,12 +66,11 @@ export default function Library({ initialTab = 'all' }) {
 
     api.get('/api/music/songs?mediaType=all')
       .then(res => {
-        const list = res.data.data || [];
-        if (list.length > 0) {
-          setSongs(list);
-          saveCatalogCache(list);
-        } else {
-          setSongs(getCachedCatalog());
+        const list = Array.isArray(res.data?.data) ? res.data.data : [];
+        const filtered = filterOutDeletedSongs(list);
+        setSongs(filtered);
+        if (!res.data?._offlineFallback) {
+          saveCatalogCache(filtered);
         }
       })
       .catch(() => setSongs(getCachedCatalog()))
@@ -82,11 +82,21 @@ export default function Library({ initialTab = 'all' }) {
     const onCacheUpdate = () => {
       refreshOfflineIds();
     };
+    const onSongsDeleted = (e) => {
+      const deletedSet = new Set((Array.isArray(e?.detail?.ids) ? e.detail.ids : []).map(String));
+      if (deletedSet.size > 0) {
+        setSongs((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+        setLocalSongs((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+      }
+      refreshOfflineIds();
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
     window.addEventListener('smartplay:offline-cache-updated', onCacheUpdate);
+    window.addEventListener('smartplay:songs-deleted', onSongsDeleted);
     return () => {
       window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
       window.removeEventListener('smartplay:offline-cache-updated', onCacheUpdate);
+      window.removeEventListener('smartplay:songs-deleted', onSongsDeleted);
     };
   }, []);
 

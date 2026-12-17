@@ -4,6 +4,10 @@ import {
   isVideoFile,
   getCachedCatalog,
   saveCatalogCache,
+  getDeletedSongIds,
+  getDeletedSongIdSet,
+  markSongsDeletedLocally,
+  filterOutDeletedSongs,
   saveAudioBlobOffline,
   getOfflineAudioRecord,
   fetchAndCacheSongOffline,
@@ -21,6 +25,7 @@ const USERS_KEY = 'smartplay_offline_users_v1';
 const CREDS_KEY = 'smartplay_offline_creds_v1';
 const PLANS_KEY = 'smartplay_offline_plans_v1';
 const ALL_SONGS_KEY = 'smartplay_offline_all_songs_v1';
+const ALL_SONGS_INITIALIZED_KEY = 'smartplay_offline_all_songs_init_v1';
 const STREAM_LOGS_KEY = 'smartplay_offline_stream_logs_v1';
 const ACTIVITY_LOGS_KEY = 'smartplay_offline_activity_logs_v1';
 const APP_SETTINGS_KEY = 'smartplay_offline_settings_v1';
@@ -260,27 +265,24 @@ function ensureInitialized() {
     writeJSON(CREDS_KEY, creds);
   }
   const allSongs = readJSON(ALL_SONGS_KEY, null);
-  if (!Array.isArray(allSongs) || allSongs.length === 0) {
+  const songsAlreadyInitialized = localStorage.getItem(ALL_SONGS_INITIALIZED_KEY) === '1' || Array.isArray(allSongs);
+  if (!songsAlreadyInitialized) {
     const base = getCachedCatalog();
-    const combined = [...(base.length > 0 ? base : FALLBACK_SONGS), ...FALLBACK_PODCASTS];
+    const combined = filterOutDeletedSongs([...(base.length > 0 ? base : FALLBACK_SONGS), ...FALLBACK_PODCASTS]);
     const seeded = combined.map((s) => ({
       ...s,
       status: s.status || 'approved',
       createdAt: s.createdAt || new Date().toISOString()
     }));
     writeJSON(ALL_SONGS_KEY, seeded);
+    try { localStorage.setItem(ALL_SONGS_INITIALIZED_KEY, '1'); } catch {}
     saveCatalogCache(seeded.filter((s) => s.status === 'approved'));
-  } else {
-    const existingIds = new Set(allSongs.map((s) => s._id));
-    const missingPodcasts = FALLBACK_PODCASTS.filter((p) => !existingIds.has(p._id)).map((p) => ({
-      ...p,
-      status: 'approved',
-      createdAt: new Date().toISOString()
-    }));
-    const cleaned = dedupeSongsList(missingPodcasts.length > 0 ? [...allSongs, ...missingPodcasts] : allSongs);
-    if (cleaned.length !== allSongs.length || missingPodcasts.length > 0) {
+  } else if (Array.isArray(allSongs)) {
+    const cleaned = dedupeSongsList(filterOutDeletedSongs(allSongs));
+    if (cleaned.length !== allSongs.length) {
       writeJSON(ALL_SONGS_KEY, cleaned);
     }
+    try { localStorage.setItem(ALL_SONGS_INITIALIZED_KEY, '1'); } catch {}
   }
   const existingQueue = readJSON(SYNC_QUEUE_KEY, []);
   if (Array.isArray(existingQueue) && existingQueue.length > 0) {
@@ -536,19 +538,138 @@ export function dedupeSongsList(songs = []) {
 
 function getAllOfflineSongs() {
   ensureInitialized();
-  return readJSON(ALL_SONGS_KEY, FALLBACK_SONGS);
+  return filterOutDeletedSongs(readJSON(ALL_SONGS_KEY, []));
 }
 
 function saveAllOfflineSongs(songs) {
-  const deduped = dedupeSongsList(songs);
+  const deduped = dedupeSongsList(filterOutDeletedSongs(songs));
   writeJSON(ALL_SONGS_KEY, deduped);
+  try { localStorage.setItem(ALL_SONGS_INITIALIZED_KEY, '1'); } catch {}
   const approved = deduped.filter((s) => (s.status || 'approved') === 'approved');
-  if (approved.length > 0) {
-    saveCatalogCache(approved);
-  } else {
-    try {
-      localStorage.setItem('smartplay_catalog_cache_v1', JSON.stringify([]));
-    } catch {}
+  saveCatalogCache(approved);
+}
+
+export function purgeDeletedSongsLocally(songIds = [], { recordTombstone = true } = {}) {
+  const incomingIds = Array.from(
+    new Set((Array.isArray(songIds) ? songIds : [songIds]).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (incomingIds.length === 0) return [];
+
+  if (recordTombstone) {
+    markSongsDeletedLocally(incomingIds);
+  }
+
+  const deletedSet = new Set([...getDeletedSongIdSet(), ...incomingIds]);
+
+  const currentSongs = readJSON(ALL_SONGS_KEY, []);
+  if (Array.isArray(currentSongs)) {
+    const nextSongs = currentSongs.filter((s) => s && !deletedSet.has(String(s._id || '')));
+    if (nextSongs.length !== currentSongs.length) {
+      saveAllOfflineSongs(nextSongs);
+    }
+  }
+
+  // Strip deleted songs from custom playlists
+  const playlists = readJSON(PLAYLISTS_KEY, []);
+  if (Array.isArray(playlists) && playlists.length > 0) {
+    let playlistsChanged = false;
+    const nextPlaylists = playlists.map((pl) => {
+      if (!pl || !Array.isArray(pl.songs)) return pl;
+      const filtered = pl.songs.filter((s) => s && !deletedSet.has(String(s._id || s.songId || '')));
+      if (filtered.length !== pl.songs.length) {
+        playlistsChanged = true;
+        return { ...pl, songs: filtered, updatedAt: new Date().toISOString() };
+      }
+      return pl;
+    });
+    if (playlistsChanged) {
+      writeJSON(PLAYLISTS_KEY, nextPlaylists);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('smartplay:playlists-updated', { detail: { action: 'purge-deleted-songs', songIds: incomingIds } }));
+      }
+    }
+  }
+
+  // Strip deleted songs from listening history & cached dashboard snapshots
+  try {
+    let historyChanged = false;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key.startsWith(HISTORY_KEY_PREFIX)) {
+        const entries = readJSON(key, []);
+        if (Array.isArray(entries)) {
+          const nextEntries = entries.filter((entry) => {
+            const sid = String(entry?.songId || entry?.song?._id || '');
+            return !sid || !deletedSet.has(sid);
+          });
+          if (nextEntries.length !== entries.length) {
+            writeJSON(key, nextEntries);
+            historyChanged = true;
+          }
+        }
+      } else if (key.startsWith('smartplay_dashboard_')) {
+        const dash = readJSON(key, null);
+        if (dash && typeof dash === 'object') {
+          let dashChanged = false;
+          if (Array.isArray(dash.allSongs)) {
+            const filtered = dash.allSongs.filter((s) => s && !deletedSet.has(String(s._id || '')));
+            if (filtered.length !== dash.allSongs.length) {
+              dash.allSongs = filtered;
+              dashChanged = true;
+            }
+          }
+          if (Array.isArray(dash.pendingList)) {
+            const filtered = dash.pendingList.filter((s) => s && !deletedSet.has(String(s._id || '')));
+            if (filtered.length !== dash.pendingList.length) {
+              dash.pendingList = filtered;
+              dashChanged = true;
+            }
+          }
+          if (dashChanged) {
+            writeJSON(key, dash);
+          }
+        }
+      }
+    }
+    if (historyChanged && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('smartplay:listening-history-updated'));
+    }
+  } catch {}
+
+  incomingIds.forEach((id) => {
+    removeAudioOffline(id).catch(() => {});
+    removePendingSongMetadataIDB(id).catch(() => {});
+  });
+  removeQueuedUploadsBySongIds(incomingIds);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('smartplay:songs-deleted', { detail: { ids: incomingIds } }));
+    window.dispatchEvent(new CustomEvent('smartplay:songs-updated', { detail: { deletedIds: incomingIds } }));
+  }
+
+  return incomingIds;
+}
+
+export async function syncDeletedSongsFromServer(apiClient) {
+  if (!apiClient || (typeof navigator !== 'undefined' && !navigator.onLine)) return [];
+  try {
+    const res = await apiClient.get('/api/music/songs/deleted-ids', { _skipOfflineFallback: true });
+    const serverDeleted = Array.isArray(res?.data?.data) ? res.data.data : [];
+    if (serverDeleted.length === 0) return [];
+    const existingSet = getDeletedSongIdSet();
+    const cachedSongs = readJSON(ALL_SONGS_KEY, []);
+    const catalogCached = getCachedCatalog();
+    const hasStaleLocal =
+      serverDeleted.some((id) => !existingSet.has(String(id))) ||
+      (Array.isArray(cachedSongs) && cachedSongs.some((s) => serverDeleted.includes(String(s?._id)))) ||
+      (Array.isArray(catalogCached) && catalogCached.some((s) => serverDeleted.includes(String(s?._id))));
+    if (hasStaleLocal) {
+      purgeDeletedSongsLocally(serverDeleted, { recordTombstone: true });
+    }
+    return serverDeleted;
+  } catch {
+    return [];
   }
 }
 
@@ -795,21 +916,77 @@ function mergeUsersPreservingOfflinePending(serverUsers = []) {
 export function hydrateFromOnlineResponse(url, method, data) {
   if (!url || !data) return;
   const cleanUrl = url.split('?')[0];
+  const upperMethod = String(method || 'GET').toUpperCase();
   const hasStatusFilter = url.includes('status=');
   const payload = data?.data;
 
   try {
+    if (cleanUrl === '/api/music/songs/deleted-ids' && Array.isArray(payload)) {
+      const existingDeleted = getDeletedSongIdSet();
+      const newIds = payload.filter((id) => id && !existingDeleted.has(String(id)));
+      const cachedSongs = readJSON(ALL_SONGS_KEY, []);
+      const serverSet = new Set(payload.map(String));
+      const stillInCache = Array.isArray(cachedSongs) && cachedSongs.some((s) => s?._id && serverSet.has(String(s._id)));
+      if (newIds.length > 0 || stillInCache) {
+        purgeDeletedSongsLocally(payload, { recordTombstone: true });
+      }
+      return;
+    }
+
+    if (cleanUrl.startsWith('/admin/songs/') && upperMethod === 'DELETE') {
+      const pathId = cleanUrl.split('/').pop();
+      const ids = Array.isArray(data?.deletedIds) ? [...data.deletedIds, pathId] : [pathId];
+      purgeDeletedSongsLocally(ids, { recordTombstone: true });
+      return;
+    }
+
+    if (cleanUrl === '/admin/delete-songs' && upperMethod === 'POST') {
+      const ids = Array.isArray(data?.deletedIds) ? data.deletedIds : [];
+      if (ids.length > 0) purgeDeletedSongsLocally(ids, { recordTombstone: true });
+      return;
+    }
+
+    if (
+      cleanUrl.startsWith('/api/music/songs/') &&
+      upperMethod === 'DELETE' &&
+      !cleanUrl.includes('/history/') &&
+      !cleanUrl.includes('/playlists/')
+    ) {
+      const pathId = cleanUrl.split('/').pop();
+      const ids = Array.isArray(data?.deletedIds) ? [...data.deletedIds, pathId] : [pathId];
+      purgeDeletedSongsLocally(ids, { recordTombstone: true });
+      return;
+    }
+
     if (cleanUrl === '/api/music/songs/charts' || cleanUrl === '/api/music/songs') {
-      if (Array.isArray(payload) && payload.length > 0) {
-        const existing = getAllOfflineSongs();
-        const nonApproved = existing.filter(
-          (s) => s.status && s.status !== 'approved' && !isSupersededOfflineTrack(s, payload)
-        );
-        const offlinePending = existing.filter(
-          (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !isSupersededOfflineTrack(s, payload)
-        );
-        const merged = [...payload.map((s) => ({ ...s, status: s.status || 'approved' })), ...nonApproved, ...offlinePending];
-        saveAllOfflineSongs(merged);
+      if (Array.isArray(payload)) {
+        const cleanPayload = filterOutDeletedSongs(payload);
+        const isUnfilteredCatalog =
+          cleanUrl === '/api/music/songs' &&
+          !url.includes('genre=') &&
+          !url.includes('search=') &&
+          (url.includes('mediaType=all') || !url.includes('mediaType='));
+
+        if (cleanPayload.length > 0 || isUnfilteredCatalog) {
+          const existing = getAllOfflineSongs();
+          const nonApproved = existing.filter(
+            (s) => s.status && s.status !== 'approved' && !isSupersededOfflineTrack(s, cleanPayload)
+          );
+          const offlinePending = existing.filter(
+            (s) => String(s._id).startsWith('off_') && !cleanPayload.some((p) => p._id === s._id) && !isSupersededOfflineTrack(s, cleanPayload)
+          );
+          const preservedPodcasts =
+            isUnfilteredCatalog && !url.includes('mediaType=all')
+              ? existing.filter((s) => (s.status || 'approved') === 'approved' && s.mediaType === 'podcast')
+              : [];
+          const merged = [
+            ...cleanPayload.map((s) => ({ ...s, status: s.status || 'approved' })),
+            ...preservedPodcasts,
+            ...nonApproved,
+            ...offlinePending
+          ];
+          saveAllOfflineSongs(merged);
+        }
       }
     } else if (cleanUrl === '/api/music/songs/upload' && payload && payload._id) {
       const existing = getAllOfflineSongs();
@@ -820,7 +997,14 @@ export function hydrateFromOnlineResponse(url, method, data) {
       }
     } else if (cleanUrl === '/admin/songs' && Array.isArray(payload) && !hasStatusFilter) {
       const existing = getAllOfflineSongs();
-      const offlinePending = existing.filter(
+      const serverIds = new Set(payload.map((s) => String(s?._id || '')));
+      const missingServerIds = existing
+        .filter((s) => s?._id && !String(s._id).startsWith('off_') && !String(s._id).startsWith('local_') && !serverIds.has(String(s._id)))
+        .map((s) => String(s._id));
+      if (missingServerIds.length > 0) {
+        purgeDeletedSongsLocally(missingServerIds, { recordTombstone: true });
+      }
+      const offlinePending = getAllOfflineSongs().filter(
         (s) => String(s._id).startsWith('off_') && !payload.some((p) => p._id === s._id) && !isSupersededOfflineTrack(s, payload)
       );
       saveAllOfflineSongs([...payload, ...offlinePending]);
@@ -866,7 +1050,14 @@ export function hydrateFromOnlineResponse(url, method, data) {
       }
       if (Array.isArray(payload.allSongs)) {
         const existing = getAllOfflineSongs();
-        const offlinePending = existing.filter(
+        const serverIds = new Set(payload.allSongs.map((s) => String(s?._id || '')));
+        const missingServerIds = existing
+          .filter((s) => s?._id && !String(s._id).startsWith('off_') && !String(s._id).startsWith('local_') && !serverIds.has(String(s._id)))
+          .map((s) => String(s._id));
+        if (missingServerIds.length > 0) {
+          purgeDeletedSongsLocally(missingServerIds, { recordTombstone: true });
+        }
+        const offlinePending = getAllOfflineSongs().filter(
           (s) => String(s._id).startsWith('off_') && !payload.allSongs.some((p) => p._id === s._id) && !isSupersededOfflineTrack(s, payload.allSongs)
         );
         saveAllOfflineSongs([...payload.allSongs, ...offlinePending]);
@@ -901,7 +1092,7 @@ export function hydrateFromOnlineResponse(url, method, data) {
     } else if (cleanUrl === '/api/music/songs/my-submissions' && Array.isArray(payload?.songs)) {
       const existing = getAllOfflineSongs();
       const map = new Map(existing.map((s) => [String(s._id), s]));
-      payload.songs.forEach((s) => {
+      filterOutDeletedSongs(payload.songs).forEach((s) => {
         if (s && s._id) map.set(String(s._id), s);
       });
       saveAllOfflineSongs(Array.from(map.values()));
@@ -2008,24 +2199,21 @@ export async function handleOfflineRequest(config) {
     if (!user) throw makeHttpError(401, 'Login required');
     const id = path.split('/').pop();
     const songs = getAllOfflineSongs();
-    const remaining = songs.filter((s) => s._id !== id);
-    if (remaining.length === songs.length) throw makeHttpError(404, 'Song not found');
-    saveAllOfflineSongs(remaining);
-    removeAudioOffline(id).catch(() => {});
-    if (String(id).startsWith('off_')) {
-      removePendingSongMetadataIDB(id).catch(() => {});
-      removeQueuedUploadsBySongIds([id]);
-    } else {
+    const target = songs.find((s) => String(s._id) === String(id));
+    if (!target) throw makeHttpError(404, 'Song not found');
+    purgeDeletedSongsLocally([id], { recordTombstone: true });
+    if (!String(id).startsWith('off_')) {
       enqueueSyncAction({ type: 'ARTIST_DELETE_SONG', payload: { songId: id } });
     }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('smartplay:songs-updated'));
-    }
-    return ok({ success: true, message: 'Track removed' });
+    return ok({ success: true, message: 'Track removed', deletedIds: [String(id)] });
   }
 
   if (path.startsWith('/api/music/songs/') && method === 'GET' && !path.includes('/stream/') && !path.includes('/download/')) {
     const id = path.split('/').pop();
+    if (id === 'deleted-ids') {
+      return ok({ success: true, data: getDeletedSongIds() });
+    }
+    if (isSongDeletedLocally(id)) throw makeHttpError(404, 'Song not found');
     const song = getAllOfflineSongs().find((s) => s._id === id);
     if (!song) throw makeHttpError(404, 'Song not found');
     return ok({ success: true, data: song });
@@ -2222,25 +2410,15 @@ export async function handleOfflineRequest(config) {
     const songs = getAllOfflineSongs();
     const removedTitles = [];
     const serverIds = [];
-    const offlineDeletedIds = [];
-    const remaining = [];
     songs.forEach((s) => {
       if (idSet.has(String(s._id))) {
         removedTitles.push(s.title);
-        if (String(s._id).startsWith('off_')) {
-          offlineDeletedIds.push(s._id);
-          removePendingSongMetadataIDB(s._id).catch(() => {});
-        } else {
+        if (!String(s._id).startsWith('off_') && !String(s._id).startsWith('local_')) {
           serverIds.push(s._id);
         }
-      } else {
-        remaining.push(s);
       }
     });
-    saveAllOfflineSongs(remaining);
-    if (offlineDeletedIds.length > 0) {
-      removeQueuedUploadsBySongIds(offlineDeletedIds);
-    }
+    purgeDeletedSongsLocally(ids, { recordTombstone: true });
     if (removedTitles.length > 0) {
       logOfflineActivity({
         action: 'songs_bulk_deleted',
@@ -2255,7 +2433,7 @@ export async function handleOfflineRequest(config) {
     if (serverIds.length > 0) {
       enqueueSyncAction({ type: 'ADMIN_DELETE_SONGS', payload: { songIds: serverIds } });
     }
-    return ok({ success: true, deletedCount: removedTitles.length });
+    return ok({ success: true, deletedCount: removedTitles.length, deletedIds: ids });
   }
 
   if (path === '/admin/reject-song' && method === 'POST') {
@@ -2321,14 +2499,9 @@ export async function handleOfflineRequest(config) {
     if (!user || user.role !== 'admin') throw makeHttpError(403, 'Admin only');
     const id = path.split('/').pop();
     const songs = getAllOfflineSongs();
-    const target = songs.find((s) => s._id === id);
-    const filtered = songs.filter((s) => s._id !== id);
-    if (filtered.length === songs.length) throw makeHttpError(404, 'Song not found');
-    saveAllOfflineSongs(filtered);
-    removePendingSongMetadataIDB(id).catch(() => {});
-    if (String(id).startsWith('off_')) {
-      removeQueuedUploadsBySongIds([id]);
-    }
+    const target = songs.find((s) => String(s._id) === String(id));
+    if (!target) throw makeHttpError(404, 'Song not found');
+    purgeDeletedSongsLocally([id], { recordTombstone: true });
     logOfflineActivity({
       action: 'song_deleted',
       category: 'songs',
@@ -2338,10 +2511,10 @@ export async function handleOfflineRequest(config) {
       actor: user,
       details: `Deleted track "${target?.title || id}" by ${target?.artistName || 'Unknown Artist'}`
     });
-    if (!String(id).startsWith('off_')) {
+    if (!String(id).startsWith('off_') && !String(id).startsWith('local_')) {
       enqueueSyncAction({ type: 'ADMIN_DELETE_SONG', payload: { songId: id } });
     }
-    return ok({ success: true, message: 'Song deleted' });
+    return ok({ success: true, message: 'Song deleted', deletedIds: [String(id)] });
   }
 
   if (path.startsWith('/admin/users/') && path.endsWith('/freeze') && method === 'POST') {
@@ -2723,7 +2896,9 @@ export async function flushSyncQueueDetailed(apiClient, options = {}) {
         const msg = !status ? `Network error (${rawMsg})` : rawMsg;
         const nowIso = new Date().toISOString();
 
-        if (status === 401 || (status === 403 && item.type?.startsWith('ADMIN_'))) {
+        if (status === 404 && (item.type === 'ADMIN_DELETE_SONG' || item.type === 'ARTIST_DELETE_SONG')) {
+          syncedCount += 1;
+        } else if (status === 401 || (status === 403 && item.type?.startsWith('ADMIN_'))) {
           needsAuth = true;
           errorCount += 1;
           lastError = msg;
@@ -2835,6 +3010,7 @@ export async function warmOfflineCache(apiClient, { force = false, cacheAllAudio
     let assetsCached = 0;
 
     try {
+      await syncDeletedSongsFromServer(apiClient);
       const publicFetches = [
         apiClient.get('/api/music/songs?limit=100').catch(() => null),
         apiClient.get('/api/music/songs/trending').catch(() => null),
@@ -2852,9 +3028,9 @@ export async function warmOfflineCache(apiClient, { force = false, cacheAllAudio
       }
 
       const [songsRes] = await Promise.all(publicFetches);
-      const catalog = Array.isArray(songsRes?.data?.data) && songsRes.data.data.length > 0
-        ? songsRes.data.data
-        : getCachedCatalog();
+      const catalog = filterOutDeletedSongs(
+        Array.isArray(songsRes?.data?.data) ? songsRes.data.data : getCachedCatalog()
+      );
 
       // Warm browser Cache Storage with backgrounds, PWA icons, and catalog cover art
       if (typeof caches !== 'undefined') {

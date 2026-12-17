@@ -17,7 +17,8 @@ import {
   retrySyncQueue,
   discardQueuedUpload,
   hydratePendingFromIDB,
-  mergeOfflineSongsIntoList
+  mergeOfflineSongsIntoList,
+  purgeDeletedSongsLocally
 } from '../services/offlineEngine';
 
 const GENRES = [
@@ -496,6 +497,7 @@ export default function ArtistPortal() {
     setError('');
     try {
       await api.delete(`/api/music/songs/${song._id}`);
+      purgeDeletedSongsLocally([song._id]);
       setConfirmDeleteId(null);
       setSuccess(`Removed "${song.title}" from submissions.`);
       window.dispatchEvent(new CustomEvent('smartplay:songs-updated'));

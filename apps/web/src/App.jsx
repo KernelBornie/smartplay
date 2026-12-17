@@ -3,7 +3,7 @@ import { Routes, Route, Link, Navigate, useNavigate, useLocation } from 'react-r
 import { useAuth } from './context/AuthContext';
 import { usePlayer } from './context/PlayerContext';
 import api from './services/api';
-import { getAppSettingsOffline } from './services/offlineEngine';
+import { getAppSettingsOffline, syncDeletedSongsFromServer } from './services/offlineEngine';
 import Home from './pages/Home';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -76,13 +76,24 @@ export default function App() {
       })
       .catch(() => {});
 
+    syncDeletedSongsFromServer(api).catch(() => {});
+
     const onUpdated = (e) => {
       if (e?.detail) setAppSettings(e.detail);
     };
+    const onSyncDeleted = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncDeletedSongsFromServer(api).catch(() => {});
+      }
+    };
     window.addEventListener('smartplay:settings-updated', onUpdated);
+    window.addEventListener('online', onSyncDeleted);
+    document.addEventListener('visibilitychange', onSyncDeleted);
     return () => {
       mounted = false;
       window.removeEventListener('smartplay:settings-updated', onUpdated);
+      window.removeEventListener('online', onSyncDeleted);
+      document.removeEventListener('visibilitychange', onSyncDeleted);
     };
   }, []);
 

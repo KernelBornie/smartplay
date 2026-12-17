@@ -172,7 +172,7 @@ function buildListeningStatsPayload(logs = [], songsById = new Map()) {
     genreCounts.set(genre, (genreCounts.get(genre) || 0) + 1);
     artistCounts.set(artistName, (artistCounts.get(artistName) || 0) + 1);
 
-    if (songId) {
+    if (songId && !mockStore.isSongDeleted(songId)) {
       const prev = trackCounts.get(songId) || {
         _id: songId,
         title,
@@ -570,6 +570,28 @@ router.get('/', async (req, res, next) => {
     });
   } catch (err) {
     next(new AppError(err.message, 500));
+  }
+});
+
+// GET /songs/deleted-ids — tombstone IDs of deleted songs so clients permanently purge local caches
+router.get('/deleted-ids', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    if (!isDBConnected()) {
+      return res.json({
+        success: true,
+        data: [...(mockStore.deletedSongIds || [])],
+        requestId: req.requestId
+      });
+    }
+    const settings = await AppSetting.findOne({ key: 'global' }).select('deletedSongIds').lean();
+    res.json({
+      success: true,
+      data: Array.isArray(settings?.deletedSongIds) ? settings.deletedSongIds : [],
+      requestId: req.requestId
+    });
+  } catch (err) {
+    next(err);
   }
 });
 
@@ -979,35 +1001,46 @@ router.put('/:id', async (req, res, next) => {
   }
 });
 
-// DELETE /songs/:id — artist withdraws their pending/rejected submission (or admin deletes)
+// DELETE /songs/:id — artist withdraws their submission or admin deletes track permanently
 router.delete('/:id', async (req, res, next) => {
   try {
     if (!req.user) throw AppError.unauthorized('Login required');
+    const songId = String(req.params.id || '').trim();
 
     if (!isDBConnected()) {
-      const idx = mockStore.songs.findIndex((s) => s._id === req.params.id);
-      if (idx === -1) throw AppError.notFound('Song not found');
-      const song = mockStore.songs[idx];
+      const song = mockStore.songs.find((s) => String(s._id) === songId);
+      if (!song) throw AppError.notFound('Song not found');
       if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only remove your own tracks');
-      mockStore.songs.splice(idx, 1);
+      mockStore.deleteSongsPermanently([song._id]);
       mockStore.recordActivityLog({
-        action: 'song_withdrawn',
+        action: req.user.role === 'admin' ? 'song_deleted' : 'song_withdrawn',
         category: 'songs',
         targetType: 'song',
         targetId: song._id,
         targetTitle: song.title,
         actor: req.user,
-        details: `${song.artistName || 'Artist'} withdrew "${song.title}"`
+        details: req.user.role === 'admin'
+          ? `Deleted track "${song.title}" by ${song.artistName || 'Unknown Artist'}`
+          : `${song.artistName || 'Artist'} withdrew "${song.title}"`
       });
-      mockStore.saveStore();
-      return res.json({ success: true, message: 'Track removed', requestId: req.requestId });
+      return res.json({ success: true, message: 'Track removed', deletedIds: [String(song._id)], requestId: req.requestId });
     }
 
-    const song = await Song.findById(req.params.id).populate('artist', 'email');
+    const song = await Song.findById(songId).populate('artist', 'email');
     if (!song) throw AppError.notFound('Song not found');
     if (!isSongOwner(song, req.user)) throw AppError.forbidden('You can only remove your own tracks');
     await song.deleteOne();
-    res.json({ success: true, message: 'Track removed', requestId: req.requestId });
+    const urls = [song.fileUrl, song.coverImage].filter(Boolean).map(String);
+    const stillReferenced = urls.length > 0
+      ? await Song.find({ $or: [{ fileUrl: { $in: urls } }, { coverImage: { $in: urls } }] }).select('fileUrl coverImage').lean()
+      : [];
+    mockStore.cleanupSongMediaFiles([song], stillReferenced);
+    await AppSetting.findOneAndUpdate(
+      { key: 'global' },
+      { $addToSet: { deletedSongIds: String(song._id) }, $set: { updatedAt: new Date() } },
+      { upsert: true }
+    ).catch(() => {});
+    res.json({ success: true, message: 'Track removed', deletedIds: [String(song._id)], requestId: req.requestId });
   } catch (err) {
     next(err);
   }

@@ -12,7 +12,8 @@ import {
   retrySyncQueue,
   getStoredToken,
   isOfflineSessionToken,
-  getSyncQueue
+  getSyncQueue,
+  purgeDeletedSongsLocally
 } from '../services/offlineEngine';
 import { ActivityLogPanel, UserManagementPanel, AdminSettingsPanel, TrackMetadataPreview, SubscriptionsRevenuePanel } from '../components/AdminPanels';
 
@@ -78,9 +79,9 @@ export default function Admin() {
       setUsingOfflineFallback(fellBack);
       setDashboard(dash);
       const serverSongs =
-        Array.isArray(songsRes.data?.data) && songsRes.data.data.length > 0
+        Array.isArray(songsRes.data?.data)
           ? songsRes.data.data
-          : Array.isArray(dash?.allSongs) && dash.allSongs.length > 0
+          : Array.isArray(dash?.allSongs)
             ? dash.allSongs
             : Array.isArray(dash?.pendingList)
               ? dash.pendingList
@@ -153,8 +154,16 @@ export default function Admin() {
         loadAdminData(true);
       }
     };
+    const onSongsDeleted = (e) => {
+      const deletedSet = new Set((Array.isArray(e?.detail?.ids) ? e.detail.ids : []).map(String));
+      if (deletedSet.size > 0) {
+        setSongs((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+        setSelectedSongIds((prev) => prev.filter((id) => !deletedSet.has(String(id))));
+      }
+    };
     window.addEventListener('smartplay:sync-queue-updated', onQueueUpdate);
     window.addEventListener('smartplay:songs-updated', onSongsUpdated);
+    window.addEventListener('smartplay:songs-deleted', onSongsDeleted);
     window.addEventListener('focus', onFocusOrVisible);
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onFocusOrVisible);
@@ -166,6 +175,7 @@ export default function Admin() {
     return () => {
       window.removeEventListener('smartplay:sync-queue-updated', onQueueUpdate);
       window.removeEventListener('smartplay:songs-updated', onSongsUpdated);
+      window.removeEventListener('smartplay:songs-deleted', onSongsDeleted);
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
@@ -225,8 +235,10 @@ export default function Admin() {
         setNotice('Song rejected.');
       } else if (action === 'delete') {
         await api.delete(`/admin/songs/${songId}`);
+        purgeDeletedSongsLocally([songId]);
+        setSelectedSongIds((prev) => prev.filter((id) => String(id) !== String(songId)));
         setConfirmDeleteId(null);
-        setNotice('Song deleted.');
+        setNotice('Song deleted permanently.');
       }
       await loadAdminData();
     } catch (err) {
@@ -315,13 +327,16 @@ export default function Admin() {
       if (offIds.length > 0) {
         await handleOfflineRequest({ method: 'post', url: endpoint, data: { songIds: offIds } });
       }
+      if (action === 'delete') {
+        purgeDeletedSongsLocally(targetIds);
+      }
       setSelectedSongIds([]);
       setNotice(
         action === 'approve'
           ? `Approved ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'} and published!`
           : action === 'reject'
             ? `Rejected ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'}.`
-            : `Deleted ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'}.`
+            : `Deleted ${targetIds.length} selected ${targetIds.length === 1 ? 'song' : 'songs'} permanently.`
       );
       await loadAdminData();
     } catch (err) {

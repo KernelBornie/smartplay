@@ -11,6 +11,7 @@ const appSettingSchema = new mongoose.Schema({
   streamRate: { type: Number, default: 0.004 },
   downloadRate: { type: Number, default: 0.5 },
   maxUploadSizeMB: { type: Number, default: 50 },
+  deletedSongIds: { type: [String], default: [] },
   updatedAt: { type: Date, default: Date.now }
 });
 

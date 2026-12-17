@@ -17,7 +17,8 @@ import {
   syncAllSongsOffline,
   downloadSongFile,
   getLocalSongs,
-  importLocalAudioFiles
+  importLocalAudioFiles,
+  filterOutDeletedSongs
 } from '../services/offlineStore';
 
 export default function Home() {
@@ -53,8 +54,8 @@ export default function Home() {
 
     api.get('/api/music/songs/trending?limit=6')
       .then(r => {
-        const list = r.data.data || [];
-        if (list.length > 0) {
+        const list = Array.isArray(r.data?.data) ? filterOutDeletedSongs(r.data.data) : [];
+        if (!r.data?._offlineFallback || list.length > 0) {
           setTrending(list);
         } else {
           setTrending(getCachedCatalog().slice(0, 6));
@@ -64,8 +65,8 @@ export default function Home() {
 
     api.get('/api/music/songs/charts')
       .then(r => {
-        const list = r.data.data || [];
-        if (list.length > 0) {
+        const list = Array.isArray(r.data?.data) ? filterOutDeletedSongs(r.data.data) : [];
+        if (!r.data?._offlineFallback || list.length > 0) {
           setTopCharts(list);
           saveCatalogCache(list);
         } else {
@@ -76,8 +77,21 @@ export default function Home() {
       .finally(() => setLoadingCharts(false));
 
     const onCacheUpdate = () => refreshOfflineIds();
+    const onSongsDeleted = (e) => {
+      const deletedSet = new Set((Array.isArray(e?.detail?.ids) ? e.detail.ids : []).map(String));
+      if (deletedSet.size > 0) {
+        setTrending((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+        setTopCharts((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+        setLocalSongs((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+      }
+      refreshOfflineIds();
+    };
     window.addEventListener('smartplay:offline-cache-updated', onCacheUpdate);
-    return () => window.removeEventListener('smartplay:offline-cache-updated', onCacheUpdate);
+    window.addEventListener('smartplay:songs-deleted', onSongsDeleted);
+    return () => {
+      window.removeEventListener('smartplay:offline-cache-updated', onCacheUpdate);
+      window.removeEventListener('smartplay:songs-deleted', onSongsDeleted);
+    };
   }, []);
 
   const handlePlaySong = (song, list) => {

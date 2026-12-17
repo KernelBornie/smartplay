@@ -6,7 +6,84 @@ const STORE_AUDIO = 'audioBlobs';
 const STORE_PENDING_SONGS = 'pendingSongs';
 const STORE_SYNC_QUEUE = 'syncQueue';
 const CATALOG_KEY = 'smartplay_catalog_cache_v1';
+const CATALOG_INITIALIZED_KEY = 'smartplay_catalog_initialized_v1';
 const LOCAL_SONGS_KEY = 'smartplay_local_songs_v1';
+const DELETED_SONGS_KEY = 'smartplay_deleted_song_ids_v1';
+
+function expandSongIdVariants(id) {
+  const str = String(id || '').trim();
+  if (!str) return [];
+  const out = [str];
+  if (str.startsWith('660000000000000000000')) {
+    out.push('650000000000000000000' + str.slice('660000000000000000000'.length));
+  } else if (str.startsWith('650000000000000000000')) {
+    out.push('660000000000000000000' + str.slice('650000000000000000000'.length));
+  }
+  return out;
+}
+
+export function getDeletedSongIds() {
+  try {
+    const raw = localStorage.getItem(DELETED_SONGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.map((id) => String(id)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function getDeletedSongIdSet() {
+  const set = new Set();
+  getDeletedSongIds().forEach((id) => {
+    expandSongIdVariants(id).forEach((v) => set.add(v));
+  });
+  return set;
+}
+
+export function isSongDeletedLocally(songId) {
+  if (!songId) return false;
+  const set = getDeletedSongIdSet();
+  return expandSongIdVariants(songId).some((v) => set.has(v));
+}
+
+export function markSongsDeletedLocally(ids = []) {
+  const incoming = Array.from(
+    new Set((Array.isArray(ids) ? ids : [ids]).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (incoming.length === 0) return getDeletedSongIds();
+
+  const existing = getDeletedSongIds();
+  const seen = new Set(existing);
+  const next = [...existing];
+  incoming.forEach((id) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      next.push(id);
+    }
+  });
+  const trimmed = next.length > 5000 ? next.slice(next.length - 5000) : next;
+  try {
+    localStorage.setItem(DELETED_SONGS_KEY, JSON.stringify(trimmed));
+    const variantSet = new Set();
+    trimmed.forEach((id) => expandSongIdVariants(id).forEach((v) => variantSet.add(v)));
+    const rawCatalog = localStorage.getItem(CATALOG_KEY);
+    if (rawCatalog !== null) {
+      const parsed = JSON.parse(rawCatalog);
+      if (Array.isArray(parsed)) {
+        const filtered = parsed.filter((s) => s && !variantSet.has(String(s._id || '')));
+        localStorage.setItem(CATALOG_KEY, JSON.stringify(filtered));
+      }
+    }
+  } catch {}
+  return trimmed;
+}
+
+export function filterOutDeletedSongs(list = []) {
+  if (!Array.isArray(list)) return [];
+  const deletedSet = getDeletedSongIdSet();
+  if (deletedSet.size === 0) return list;
+  return list.filter((s) => s && !deletedSet.has(String(s._id || '')));
+}
 
 const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.wma'];
 const VIDEO_EXTENSIONS = ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.ogv', '.3gp'];
@@ -334,8 +411,9 @@ export async function getOfflineSyncQueueIDB() {
 
 export function saveCatalogCache(songs) {
   try {
-    if (Array.isArray(songs) && songs.length > 0) {
-      localStorage.setItem(CATALOG_KEY, JSON.stringify(songs));
+    if (Array.isArray(songs)) {
+      localStorage.setItem(CATALOG_KEY, JSON.stringify(filterOutDeletedSongs(songs)));
+      localStorage.setItem(CATALOG_INITIALIZED_KEY, '1');
     }
   } catch (e) {}
 }
@@ -343,12 +421,15 @@ export function saveCatalogCache(songs) {
 export function getCachedCatalog() {
   try {
     const raw = localStorage.getItem(CATALOG_KEY);
-    if (raw) {
+    if (raw !== null) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return filterOutDeletedSongs(parsed);
+    }
+    if (localStorage.getItem(CATALOG_INITIALIZED_KEY) === '1') {
+      return [];
     }
   } catch (e) {}
-  return FALLBACK_SONGS;
+  return filterOutDeletedSongs(FALLBACK_SONGS);
 }
 
 export function getLocalSongs() {
@@ -509,7 +590,9 @@ export async function getAllOfflineAudioRecords() {
       const req = tx.objectStore(STORE_AUDIO).getAll();
       req.onsuccess = () => {
         const list = Array.isArray(req.result) ? req.result : [];
+        const deletedSet = getDeletedSongIdSet();
         const summaries = list
+          .filter((item) => item && !deletedSet.has(String(item.id || '')))
           .map((item) => ({
             id: item.id,
             _id: item.id,
@@ -634,6 +717,7 @@ export async function clearAllOfflineAudio({ includeLocal = false } = {}) {
 }
 
 export async function fetchAndCacheSongOffline(song) {
+  if (!song || !song._id || isSongDeletedLocally(song._id)) return null;
   const existing = await getOfflineAudioRecord(song._id);
   if (existing && existing.blob) return existing;
   if (song?.isLocal) return null;
@@ -649,7 +733,16 @@ export async function fetchAndCacheSongOffline(song) {
     }
   }
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to cache audio (${res.status})`);
+  if (!res.ok) {
+    if (res.status === 404 || res.status === 410) {
+      markSongsDeletedLocally([song._id]);
+      removeAudioOffline(song._id).catch(() => {});
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('smartplay:songs-deleted', { detail: { ids: [String(song._id)] } }));
+      }
+    }
+    throw new Error(`Failed to cache audio (${res.status})`);
+  }
   const blob = await res.blob();
   await saveAudioBlobOffline(song, blob);
   return { id: song._id, blob, mimeType: blob.type || 'audio/mpeg' };
@@ -771,14 +864,18 @@ export async function getOfflineReadinessStatus(catalogSongs = []) {
 export async function resolvePlayableUrl(song) {
   if (!song || !song._id) return null;
 
+  if (isSongDeletedLocally(song._id)) {
+    removeAudioOffline(song._id).catch(() => {});
+    return { deleted: true };
+  }
+
   const cached = await getOfflineAudioRecord(song._id);
-  if (cached && cached.blob) {
+  if (cached && cached.blob && cached.blob.size > 0) {
     return { url: URL.createObjectURL(cached.blob), isObjectUrl: true, offlineReady: true };
   }
 
   if (song.isLocal || String(song._id).startsWith('local_') || String(song._id).startsWith('off_')) {
-    const wavBlob = synthesizeFallbackWavBlob(song);
-    return { url: URL.createObjectURL(wavBlob), isObjectUrl: true, offlineReady: false };
+    return null;
   }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -817,7 +914,7 @@ function getExtFromMimeOrName(mime, fileName, mediaType = 'audio') {
 
 // Downloads a song to the user's device (works both online and 100% offline from IndexedDB)
 export async function downloadSongFile(song) {
-  if (!song || !song._id) return;
+  if (!song || !song._id || isSongDeletedLocally(song._id)) return;
   const safeName = (song.title || 'track').replace(/[^a-z0-9\-_\s()]/gi, '').trim() || 'track';
 
   const triggerBlobDownload = (blob, mime) => {

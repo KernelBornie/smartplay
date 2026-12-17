@@ -9,7 +9,8 @@ import {
   saveCatalogCache,
   getOfflineSongIds,
   getAllOfflineAudioRecords,
-  syncAllSongsOffline
+  syncAllSongsOffline,
+  filterOutDeletedSongs
 } from '../services/offlineStore';
 import { getLocalListeningHistory } from '../services/listeningHistory';
 import { isOfflineSessionToken } from '../services/offlineEngine';
@@ -121,10 +122,12 @@ export default function Playlists() {
 
     api.get('/api/music/songs?limit=100')
       .then((res) => {
-        const list = res.data?.data || [];
-        if (list.length > 0) {
+        const list = Array.isArray(res.data?.data) ? filterOutDeletedSongs(res.data.data) : [];
+        if (!res.data?._offlineFallback || list.length > 0) {
           setOnlineSongs(list);
-          saveCatalogCache(list);
+          if (!res.data?._offlineFallback) {
+            saveCatalogCache(list);
+          }
         }
       })
       .catch(() => {});
@@ -132,15 +135,27 @@ export default function Playlists() {
     const onPlaylistsChanged = () => setPlaylists(getPlaylists());
     const onOfflineChanged = () => loadSources();
     const onHistoryChanged = () => loadSources();
+    const onSongsDeleted = (e) => {
+      const deletedSet = new Set((Array.isArray(e?.detail?.ids) ? e.detail.ids : []).map(String));
+      if (deletedSet.size > 0) {
+        setOnlineSongs((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+        setLocalSongs((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || ''))));
+        setRecentStreamedSongs((prev) => prev.filter((s) => s && !deletedSet.has(String(s._id || s.songId || ''))));
+      }
+      setPlaylists(getPlaylists());
+      loadSources();
+    };
 
     window.addEventListener('smartplay:playlists-updated', onPlaylistsChanged);
     window.addEventListener('smartplay:offline-cache-updated', onOfflineChanged);
     window.addEventListener('smartplay:listening-history-updated', onHistoryChanged);
+    window.addEventListener('smartplay:songs-deleted', onSongsDeleted);
 
     return () => {
       window.removeEventListener('smartplay:playlists-updated', onPlaylistsChanged);
       window.removeEventListener('smartplay:offline-cache-updated', onOfflineChanged);
       window.removeEventListener('smartplay:listening-history-updated', onHistoryChanged);
+      window.removeEventListener('smartplay:songs-deleted', onSongsDeleted);
     };
   }, [loadSources]);
 

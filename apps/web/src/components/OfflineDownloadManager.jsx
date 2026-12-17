@@ -12,7 +12,8 @@ import {
   removeAudioOffline,
   clearAllOfflineAudio,
   syncAllSongsOffline,
-  downloadSongFile
+  downloadSongFile,
+  filterOutDeletedSongs
 } from '../services/offlineStore';
 import { warmOfflineCache } from '../services/offlineEngine';
 import AddToPlaylistModal from './AddToPlaylistModal';
@@ -85,13 +86,15 @@ export default function OfflineDownloadManager({ catalogSongs = [], onCacheChang
     };
     window.addEventListener('smartplay:offline-cache-updated', handleCacheUpdate);
     window.addEventListener('smartplay:offline-warmed', handleCacheUpdate);
+    window.addEventListener('smartplay:songs-deleted', handleCacheUpdate);
     return () => {
       window.removeEventListener('smartplay:offline-cache-updated', handleCacheUpdate);
       window.removeEventListener('smartplay:offline-warmed', handleCacheUpdate);
+      window.removeEventListener('smartplay:songs-deleted', handleCacheUpdate);
     };
   }, [loadOfflineState]);
 
-  const effectiveCatalog = catalogSongs.length > 0 ? catalogSongs : getCachedCatalog();
+  const effectiveCatalog = filterOutDeletedSongs(catalogSongs.length > 0 ? catalogSongs : getCachedCatalog());
   const cachedIds = new Set(cachedRecords.map((r) => r.id));
 
   // Merge rich catalog metadata onto cached records when available

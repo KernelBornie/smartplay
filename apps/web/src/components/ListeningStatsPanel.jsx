@@ -71,7 +71,11 @@ export default function ListeningStatsPanel() {
     loadHistory();
     const onUpdated = () => loadHistory();
     window.addEventListener('smartplay:listening-history-updated', onUpdated);
-    return () => window.removeEventListener('smartplay:listening-history-updated', onUpdated);
+    window.addEventListener('smartplay:songs-deleted', onUpdated);
+    return () => {
+      window.removeEventListener('smartplay:listening-history-updated', onUpdated);
+      window.removeEventListener('smartplay:songs-deleted', onUpdated);
+    };
   }, [loadHistory]);
 
   const handleClear = async () => {

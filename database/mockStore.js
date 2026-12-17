@@ -392,13 +392,144 @@ const streamLogs = songs.slice(0, 4).map((song, idx) => ({
   createdAt: new Date(Date.now() - idx * 600000)
 }));
 
+const deletedSongIds = [];
+const deletedSongIdSet = new Set();
+
+function getSongIdVariants(id) {
+  const str = String(id || '').trim();
+  if (!str) return [];
+  const variants = [str];
+  if (str.startsWith('660000000000000000000')) {
+    variants.push('650000000000000000000' + str.slice('660000000000000000000'.length));
+  } else if (str.startsWith('650000000000000000000')) {
+    variants.push('660000000000000000000' + str.slice('650000000000000000000'.length));
+  }
+  return variants;
+}
+
+function isSongDeleted(id) {
+  return getSongIdVariants(id).some((variant) => deletedSongIdSet.has(variant));
+}
+
+function resolveDeletableUploadPath(urlPath) {
+  if (!urlPath || typeof urlPath !== 'string') return '';
+  if (
+    urlPath.startsWith('/public/assets/') ||
+    urlPath.startsWith('/assets/') ||
+    urlPath.startsWith('/backgrounds/') ||
+    /^https?:\/\//i.test(urlPath)
+  ) {
+    return '';
+  }
+  const rootDir = path.resolve(__dirname, '..');
+  const resolved = path.resolve(rootDir, urlPath.replace(/^\/+/, ''));
+  const uploadsRoot = path.resolve(rootDir, 'uploads');
+  const tmpUploadsRoot = path.resolve('/tmp/smartplay-uploads');
+  if (
+    resolved.startsWith(uploadsRoot + path.sep) ||
+    resolved.startsWith(tmpUploadsRoot + path.sep)
+  ) {
+    return resolved;
+  }
+  return '';
+}
+
+function cleanupSongMediaFiles(targetSongs = [], remainingSongs = songs) {
+  const targets = Array.isArray(targetSongs) ? targetSongs : [targetSongs];
+  const activeRefs = new Set();
+  (remainingSongs || []).forEach((s) => {
+    if (!s) return;
+    if (s.fileUrl) activeRefs.add(String(s.fileUrl));
+    if (s.coverImage) activeRefs.add(String(s.coverImage));
+  });
+
+  targets.forEach((song) => {
+    if (!song) return;
+    [song.fileUrl, song.coverImage].forEach((urlPath) => {
+      if (!urlPath || activeRefs.has(String(urlPath))) return;
+      const diskPath = resolveDeletableUploadPath(urlPath);
+      if (diskPath && fs.existsSync(diskPath)) {
+        try {
+          fs.unlinkSync(diskPath);
+        } catch {}
+      }
+    });
+  });
+}
+
+function addDeletedSongIds(ids = []) {
+  const added = [];
+  (Array.isArray(ids) ? ids : [ids]).forEach((rawId) => {
+    const str = String(rawId || '').trim();
+    if (!str) return;
+    if (!deletedSongIdSet.has(str)) {
+      deletedSongIdSet.add(str);
+      deletedSongIds.push(str);
+      added.push(str);
+    }
+  });
+  if (deletedSongIds.length > 5000) {
+    const removed = deletedSongIds.splice(0, deletedSongIds.length - 5000);
+    removed.forEach((oldId) => deletedSongIdSet.delete(oldId));
+  }
+  return added;
+}
+
+function stripDeletedSongsFromPlaylists(idSet) {
+  if (!idSet || idSet.size === 0) return;
+  for (const pl of playlists) {
+    if (Array.isArray(pl.songs)) {
+      const next = pl.songs.filter((entry) => entry && !idSet.has(String(entry._id || entry.songId || entry)));
+      if (next.length !== pl.songs.length) {
+        pl.songs = next;
+        pl.updatedAt = new Date().toISOString();
+      }
+    }
+  }
+}
+
+function deleteSongsPermanently(ids = []) {
+  const normalizedIds = Array.from(
+    new Set((Array.isArray(ids) ? ids : [ids]).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (normalizedIds.length === 0) return { removedSongs: [], deletedIds: [] };
+
+  const matchSet = new Set();
+  normalizedIds.forEach((id) => {
+    getSongIdVariants(id).forEach((v) => matchSet.add(v));
+  });
+
+  const removedSongs = [];
+  for (let i = songs.length - 1; i >= 0; i -= 1) {
+    const song = songs[i];
+    if (song && matchSet.has(String(song._id))) {
+      removedSongs.push(song);
+      songs.splice(i, 1);
+    }
+  }
+
+  addDeletedSongIds(normalizedIds);
+  removedSongs.forEach((s) => addDeletedSongIds([String(s._id)]));
+  stripDeletedSongsFromPlaylists(deletedSongIdSet);
+  cleanupSongMediaFiles(removedSongs, songs);
+  saveStore();
+
+  return {
+    removedSongs,
+    deletedIds: normalizedIds
+  };
+}
+
 function findSongById(id) {
-  let song = songs.find(s => s._id === id);
+  if (!id || isSongDeleted(id)) return null;
+  let song = songs.find(s => String(s._id) === String(id));
   if (!song && typeof id === 'string' && id.startsWith('660000000000000000000')) {
     const normalized = '650000000000000000000' + id.slice('660000000000000000000'.length);
-    song = songs.find(s => s._id === normalized);
+    if (!isSongDeleted(normalized)) {
+      song = songs.find(s => String(s._id) === normalized);
+    }
   }
-  return song;
+  return song || null;
 }
 
 const audioCache = new Map();
@@ -525,14 +656,20 @@ function loadPersistedStore() {
       users.push(...byId.values());
     }
 
-    if (Array.isArray(data.songs) && data.songs.length > 0) {
-      const byId = new Map(songs.map(s => [s._id, s]));
-      data.songs.forEach(s => {
-        if (s && s._id) byId.set(s._id, s);
-      });
+    if (Array.isArray(data.deletedSongIds)) {
+      deletedSongIds.length = 0;
+      deletedSongIdSet.clear();
+      addDeletedSongIds(data.deletedSongIds);
+    }
+
+    if (Array.isArray(data.songs)) {
       const seenPending = new Set();
       const cleaned = [];
-      for (const s of byId.values()) {
+      const persistedIds = new Set();
+      for (const s of data.songs) {
+        if (!s || !s._id) continue;
+        if (isSongDeleted(s._id)) continue;
+        persistedIds.add(String(s._id));
         if (s.status === 'pending') {
           const t = String(s.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
           const a = String(s.artistName || s.artist || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -544,6 +681,19 @@ function loadPersistedStore() {
       }
       songs.length = 0;
       songs.push(...cleaned);
+
+      if (!Array.isArray(data.deletedSongIds) && Array.isArray(data.activityLogs)) {
+        const historicalDeleted = data.activityLogs
+          .filter((log) => log && log.action === 'song_deleted' && log.targetId && !persistedIds.has(String(log.targetId)))
+          .map((log) => String(log.targetId));
+        addDeletedSongIds(historicalDeleted);
+      }
+    } else if (deletedSongIdSet.size > 0) {
+      for (let i = songs.length - 1; i >= 0; i -= 1) {
+        if (songs[i] && isSongDeleted(songs[i]._id)) {
+          songs.splice(i, 1);
+        }
+      }
     }
 
     if (Array.isArray(data.streamLogs)) {
@@ -564,6 +714,7 @@ function loadPersistedStore() {
     if (Array.isArray(data.playlists)) {
       playlists.length = 0;
       playlists.push(...data.playlists.slice(0, 500));
+      stripDeletedSongsFromPlaylists(deletedSongIdSet);
     }
 
     if (Array.isArray(data.liveStreams)) {
@@ -597,6 +748,7 @@ function saveStore() {
     const snapshot = {
       users,
       songs,
+      deletedSongIds,
       streamLogs: streamLogs.slice(-500),
       activityLogs: activityLogs.slice(0, 250),
       subscriptionTransactions: subscriptionTransactions.slice(0, 500),
@@ -826,6 +978,14 @@ module.exports = {
   recordSubscriptionTransaction,
   playlists,
   liveStreams,
+  deletedSongIds,
+  isSongDeleted,
+  addDeletedSongIds,
+  deleteSongsPermanently,
+  cleanupSongMediaFiles,
+  resolveDeletableUploadPath,
+  stripDeletedSongsFromPlaylists,
+  getSongIdVariants,
   saveStore,
   findSongById,
   getDemoAudioBuffer,

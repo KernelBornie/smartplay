@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import { usePlayer } from '../context/PlayerContext';
-import { getCachedCatalog, getLocalSongs, downloadSongFile } from '../services/offlineStore';
+import { getCachedCatalog, getLocalSongs, downloadSongFile, isSongDeletedLocally } from '../services/offlineStore';
+import { purgeDeletedSongsLocally } from '../services/offlineEngine';
 import { resolveAssetUrl } from '../config';
 import AudioVisualizer from '../components/AudioVisualizer';
 import EqualizerPanel from '../components/EqualizerPanel';
@@ -33,6 +34,7 @@ export default function Player() {
     seek
   } = usePlayer();
   const [song, setSong] = useState(null);
+  const [deletedOrMissing, setDeletedOrMissing] = useState(false);
   const [playlistTarget, setPlaylistTarget] = useState(null);
   const [shareTarget, setShareTarget] = useState(null);
 
@@ -41,31 +43,93 @@ export default function Player() {
 
   useEffect(() => {
     let cancelled = false;
+    setDeletedOrMissing(false);
     (async () => {
+      if (!id || isSongDeletedLocally(id)) {
+        setSong(null);
+        setDeletedOrMissing(true);
+        return;
+      }
+
       const localSongs = getLocalSongs();
-      const catalog = [...localSongs, ...getCachedCatalog()];
-      let found = catalog.find(s => s._id === id) || {
-        _id: id,
-        title: sharedTitle || 'Track',
-        artistName: sharedArtist || ''
-      };
+      const catalog = [...localSongs, ...getCachedCatalog()].filter((s) => s && !isSongDeletedLocally(s._id));
+      let found = catalog.find(s => s._id === id) || null;
+      let missingOnServer = false;
+
       if (!String(id).startsWith('local_')) {
         try {
           const res = await api.get(`/api/music/songs/${id}`);
-          if (res.data?.data) found = res.data.data;
-        } catch {}
+          if (res.data?.data) {
+            found = res.data.data;
+          } else if (res.data?._offlineFallback && !found) {
+            missingOnServer = true;
+          }
+        } catch (err) {
+          const status = err?.response?.status;
+          if (status === 404 || status === 410) {
+            missingOnServer = true;
+            await purgeDeletedSongsLocally([id]).catch(() => {});
+          }
+        }
       }
+
       if (cancelled) return;
+      if (missingOnServer || isSongDeletedLocally(id)) {
+        setSong(null);
+        setDeletedOrMissing(true);
+        return;
+      }
+
+      if (!found && sharedTitle) {
+        found = {
+          _id: id,
+          title: sharedTitle,
+          artistName: sharedArtist || ''
+        };
+      }
+
+      if (!found) {
+        setSong(null);
+        setDeletedOrMissing(true);
+        return;
+      }
+
       setSong(found);
 
       if (currentTrack?._id !== found._id) {
         playTrack(found, catalog);
       }
     })();
+
+    const onSongsDeleted = (e) => {
+      const ids = Array.isArray(e?.detail?.ids) ? e.detail.ids.map(String) : [];
+      if (ids.includes(String(id)) || isSongDeletedLocally(id)) {
+        setSong(null);
+        setDeletedOrMissing(true);
+      }
+    };
+    window.addEventListener('smartplay:songs-deleted', onSongsDeleted);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('smartplay:songs-deleted', onSongsDeleted);
     };
   }, [id, sharedTitle, sharedArtist]);
+
+  if (deletedOrMissing) {
+    return (
+      <div style={{ maxWidth: '520px', margin: '60px auto', textAlign: 'center', background: '#141414', border: '1px solid #2b2b2b', borderRadius: '14px', padding: '32px' }}>
+        <div style={{ fontSize: '42px', marginBottom: '12px' }}>🚫</div>
+        <h2 style={{ fontSize: '22px', marginBottom: '8px' }}>Track Unavailable</h2>
+        <p style={{ color: '#999', fontSize: '14px', marginBottom: '20px' }}>
+          This track was deleted or is no longer available to play.
+        </p>
+        <Link to="/library" style={{ display: 'inline-block', padding: '10px 22px', background: '#1db954', color: '#000', borderRadius: '20px', fontWeight: 'bold' }}>
+          ← Back to Library
+        </Link>
+      </div>
+    );
+  }
 
   const activeSong = currentTrack?._id === song?._id ? currentTrack : song;
   const isVideo =

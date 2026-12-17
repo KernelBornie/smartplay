@@ -46,6 +46,8 @@ export default function Player() {
     sleepTimerRemainingSec,
     sleepTimerNotice,
     clearSleepTimerNotice,
+    playerNotice,
+    clearPlayerNotice,
     playTrack,
     togglePlay,
     nextTrack,
@@ -75,7 +77,7 @@ export default function Player() {
     return () => window.clearTimeout(autoCloseTimer);
   }, [showQueue]);
 
-  if (!currentTrack) return null;
+  if (!currentTrack && !playerNotice) return null;
 
   const isMini = playerViewMode === 'mini';
   const isPill = playerViewMode === 'pill';
@@ -122,6 +124,42 @@ export default function Player() {
 
   return (
     <>
+      {playerNotice && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            bottom: currentTrack ? (isMini ? '176px' : isPill ? '82px' : '92px') : '24px',
+            left: '20px',
+            maxWidth: 'calc(100vw - 40px)',
+            background: '#1a1510',
+            border: '1px solid #f39c1266',
+            color: '#f7c568',
+            padding: '8px 12px',
+            borderRadius: '10px',
+            fontSize: '12px',
+            fontWeight: '600',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            zIndex: 1005,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.55)'
+          }}
+        >
+          <span>⏭ {playerNotice}</span>
+          <button
+            type="button"
+            onClick={clearPlayerNotice}
+            aria-label="Dismiss playback notice"
+            style={{ background: 'none', border: 'none', color: '#f7c568', cursor: 'pointer' }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {currentTrack && (
+        <>
       {showEq && (
         <EqualizerPanel
           variant="popover"
@@ -999,6 +1037,8 @@ export default function Player() {
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </>
   );

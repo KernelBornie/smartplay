@@ -12,7 +12,8 @@ import {
   getOfflineSongIds,
   fetchAndCacheSongOffline,
   removeAudioOffline,
-  downloadSongFile
+  downloadSongFile,
+  filterOutDeletedSongs
 } from '../services/offlineStore';
 
 function formatDuration(seconds) {
@@ -38,7 +39,10 @@ export default function Podcasts() {
 
   const [episodes, setEpisodes] = useState(() => {
     const cached = getCachedCatalog().filter((s) => s.mediaType === 'podcast');
-    return cached.length > 0 ? cached : FALLBACK_PODCASTS;
+    let catalogInitialized = false;
+    try { catalogInitialized = localStorage.getItem('smartplay_catalog_initialized_v1') === '1'; } catch {}
+    if (cached.length > 0 || catalogInitialized) return cached;
+    return filterOutDeletedSongs(FALLBACK_PODCASTS);
   });
   const [shows, setShows] = useState([]);
   const [categories, setCategories] = useState([
@@ -71,7 +75,7 @@ export default function Podcasts() {
       const res = await api.get('/api/podcasts');
       const data = res.data?.data;
       if (data && Array.isArray(data.episodes)) {
-        setEpisodes(data.episodes);
+        setEpisodes(filterOutDeletedSongs(data.episodes));
         setShows(Array.isArray(data.shows) ? data.shows : []);
         if (Array.isArray(data.categories) && data.categories.length > 0) {
           setCategories(data.categories);
@@ -79,7 +83,9 @@ export default function Podcasts() {
       }
     } catch {
       const cached = getCachedCatalog().filter((s) => s.mediaType === 'podcast');
-      const list = cached.length > 0 ? cached : FALLBACK_PODCASTS;
+      let catalogInitialized = false;
+      try { catalogInitialized = localStorage.getItem('smartplay_catalog_initialized_v1') === '1'; } catch {}
+      const list = (cached.length > 0 || catalogInitialized) ? cached : filterOutDeletedSongs(FALLBACK_PODCASTS);
       setEpisodes(list);
     } finally {
       setLoading(false);
@@ -92,11 +98,20 @@ export default function Podcasts() {
 
     const onCacheUpdate = () => refreshOfflineIds();
     const onSongsUpdated = () => loadPodcasts();
+    const onSongsDeleted = (e) => {
+      const deletedSet = new Set((Array.isArray(e?.detail?.ids) ? e.detail.ids : []).map(String));
+      if (deletedSet.size > 0) {
+        setEpisodes((prev) => prev.filter((ep) => ep && !deletedSet.has(String(ep._id || ''))));
+      }
+      refreshOfflineIds();
+    };
     window.addEventListener('smartplay:offline-cache-updated', onCacheUpdate);
     window.addEventListener('smartplay:songs-updated', onSongsUpdated);
+    window.addEventListener('smartplay:songs-deleted', onSongsDeleted);
     return () => {
       window.removeEventListener('smartplay:offline-cache-updated', onCacheUpdate);
       window.removeEventListener('smartplay:songs-updated', onSongsUpdated);
+      window.removeEventListener('smartplay:songs-deleted', onSongsDeleted);
     };
   }, []);
 

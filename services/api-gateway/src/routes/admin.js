@@ -58,6 +58,34 @@ async function getCurrentSettings() {
   return doc;
 }
 
+async function recordDeletedSongIdsInDB(ids = []) {
+  const cleanIds = Array.from(new Set((ids || []).map((id) => String(id || '').trim()).filter(Boolean)));
+  if (cleanIds.length === 0) return;
+  try {
+    await AppSetting.findOneAndUpdate(
+      { key: 'global' },
+      { $addToSet: { deletedSongIds: { $each: cleanIds } }, $set: { updatedAt: new Date() } },
+      { upsert: true }
+    );
+  } catch (err) {
+    logger.warn('Failed to persist deletedSongIds in MongoDB', { error: err.message });
+  }
+}
+
+async function cleanupMongoDeletedSongFiles(targets = []) {
+  const list = (Array.isArray(targets) ? targets : [targets]).filter(Boolean);
+  if (list.length === 0) return;
+  const urls = Array.from(
+    new Set(list.flatMap((s) => [s.fileUrl, s.coverImage]).filter(Boolean).map(String))
+  );
+  const stillReferenced = urls.length > 0
+    ? await Song.find({ $or: [{ fileUrl: { $in: urls } }, { coverImage: { $in: urls } }] })
+        .select('fileUrl coverImage')
+        .lean()
+    : [];
+  mockStore.cleanupSongMediaFiles(list, stillReferenced);
+}
+
 function verifyRequestToken(req) {
   const token = req.headers.authorization?.replace('Bearer ', '');
   if (!token) throw AppError.unauthorized('Login required');
@@ -718,25 +746,22 @@ router.post('/delete-songs', adminAuth, async (req, res, next) => {
     if (ids.length === 0) throw AppError.badRequest('Select at least one song to delete');
 
     if (!isDBConnected()) {
-      const idSet = new Set(ids);
-      const targets = mockStore.songs.filter(s => idSet.has(String(s._id)));
-      if (targets.length > 0) {
-        mockStore.songs = mockStore.songs.filter(s => !idSet.has(String(s._id)));
-        mockStore.saveStore();
+      const { removedSongs, deletedIds } = mockStore.deleteSongsPermanently(ids);
+      if (removedSongs.length > 0) {
         await logAdminActivity({
           action: 'songs_bulk_deleted',
           category: 'songs',
           targetType: 'song',
           targetId: 'bulk',
-          targetTitle: `${targets.length} selected tracks`,
+          targetTitle: `${removedSongs.length} selected tracks`,
           actor: req.user,
-          details: `Bulk-deleted ${targets.length} ${targets.length === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}`
+          details: `Bulk-deleted ${removedSongs.length} ${removedSongs.length === 1 ? 'track' : 'tracks'}: ${removedSongs.map(s => s.title).slice(0, 5).join(', ')}`
         });
       }
       return res.json({
         success: true,
-        deletedCount: targets.length,
-        deletedIds: targets.map(s => s._id),
+        deletedCount: removedSongs.length,
+        deletedIds,
         requestId: req.requestId
       });
     }
@@ -744,6 +769,8 @@ router.post('/delete-songs', adminAuth, async (req, res, next) => {
     const targets = await Song.find({ _id: { $in: ids } });
     const result = await Song.deleteMany({ _id: { $in: ids } });
     const deletedCount = result.deletedCount || targets.length;
+    await recordDeletedSongIdsInDB(ids);
+    await cleanupMongoDeletedSongFiles(targets);
     if (deletedCount > 0) {
       await logAdminActivity({
         action: 'songs_bulk_deleted',
@@ -755,7 +782,7 @@ router.post('/delete-songs', adminAuth, async (req, res, next) => {
         details: `Bulk-deleted ${deletedCount} ${deletedCount === 1 ? 'track' : 'tracks'}: ${targets.map(s => s.title).slice(0, 5).join(', ')}`
       });
     }
-    res.json({ success: true, deletedCount, requestId: req.requestId });
+    res.json({ success: true, deletedCount, deletedIds: ids, requestId: req.requestId });
   } catch (err) { next(err); }
 });
 
@@ -843,25 +870,26 @@ router.put('/songs/:id', adminAuth, async (req, res, next) => {
 
 router.delete('/songs/:id', adminAuth, async (req, res, next) => {
   try {
+    const songId = String(req.params.id || '').trim();
     if (!isDBConnected()) {
-      const idx = mockStore.songs.findIndex(s => s._id === req.params.id);
-      if (idx === -1) throw AppError.notFound('Song not found');
-      const removed = mockStore.songs[idx];
-      mockStore.songs.splice(idx, 1);
-      mockStore.saveStore();
+      const existing = mockStore.songs.find(s => String(s._id) === songId);
+      if (!existing) throw AppError.notFound('Song not found');
+      mockStore.deleteSongsPermanently([songId]);
       await logAdminActivity({
         action: 'song_deleted',
         category: 'songs',
         targetType: 'song',
-        targetId: removed._id,
-        targetTitle: removed.title,
+        targetId: existing._id,
+        targetTitle: existing.title,
         actor: req.user,
-        details: `Deleted track "${removed.title}" by ${removed.artistName || 'Unknown Artist'}`
+        details: `Deleted track "${existing.title}" by ${existing.artistName || 'Unknown Artist'}`
       });
-      return res.json({ success: true, message: 'Song deleted', requestId: req.requestId });
+      return res.json({ success: true, message: 'Song deleted', deletedIds: [songId], requestId: req.requestId });
     }
-    const song = await Song.findByIdAndDelete(req.params.id);
+    const song = await Song.findByIdAndDelete(songId);
     if (!song) throw AppError.notFound('Song not found');
+    await recordDeletedSongIdsInDB([songId]);
+    await cleanupMongoDeletedSongFiles([song]);
     await logAdminActivity({
       action: 'song_deleted',
       category: 'songs',
@@ -871,8 +899,8 @@ router.delete('/songs/:id', adminAuth, async (req, res, next) => {
       actor: req.user,
       details: `Deleted track "${song.title}" by ${song.artistName || 'Unknown Artist'}`
     });
-    logger.info('Song deleted', { songId: req.params.id });
-    res.json({ success: true, message: 'Song deleted', requestId: req.requestId });
+    logger.info('Song deleted', { songId });
+    res.json({ success: true, message: 'Song deleted', deletedIds: [songId], requestId: req.requestId });
   } catch (err) { next(err); }
 });
 
